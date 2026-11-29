@@ -133,9 +133,6 @@ fi
 
 version="${tag#v}"
 asset="omp-profile-${version}-${target}.tar.gz"
-# Releases up to v0.3.0 predate the omp-profile rename and publish only
-# legacy `omp-topology-*` assets; fall back to that name if needed.
-legacy_asset="omp-topology-${version}-${target}.tar.gz"
 base="https://github.com/$REPO/releases/download/${tag}"
 
 # --- Download into a private temp directory ---------------------------------
@@ -151,13 +148,8 @@ trap cleanup EXIT HUP INT TERM
 
 echo "install-release: downloading $asset from $REPO release $tag"
 # --proto/--proto-redir '=https' keeps every request and redirect on HTTPS.
-if ! curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/$asset" "$base/$asset"; then
-    rm -f "$tmpdir/$asset"
-    echo "install-release: $asset unavailable; trying legacy asset $legacy_asset"
-    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/$legacy_asset" "$base/$legacy_asset" \
-        || die "failed to download $base/$asset (or legacy $base/$legacy_asset)"
-    asset="$legacy_asset"
-fi
+curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/$asset" "$base/$asset" \
+    || die "failed to download $base/$asset"
 curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/SHA256SUMS" "$base/SHA256SUMS" \
     || die "failed to download $base/SHA256SUMS"
 curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/SHA256SUMS.sig" "$base/SHA256SUMS.sig" \
@@ -204,15 +196,8 @@ openssl dgst -sha256 -verify "$pubkey" -signature "$tmpdir/SHA256SUMS.sig" "$tmp
 
 tar -xzf "$tmpdir/$asset" -C "$tmpdir" \
     || die "failed to extract $asset"
-# Current archives contain `omp-profile`; pre-rename releases contain
-# `omp-topology`. Accept either, but never anything else.
-if [ -f "$tmpdir/omp-profile" ]; then
-    member="omp-profile"
-elif [ -f "$tmpdir/omp-topology" ]; then
-    member="omp-topology"
-else
-    die "archive $asset does not contain the omp-profile binary"
-fi
+[ -f "$tmpdir/omp-profile" ] \
+    || die "archive $asset does not contain the omp-profile binary"
 
 mkdir -p "$BIN_DIR" || die "could not create install directory $BIN_DIR"
 
@@ -228,20 +213,13 @@ fi
 # rename so an existing binary is swapped atomically or left untouched.
 candidate="$(mktemp "$BIN_DIR/.omp-profile.new.XXXXXX")" \
     || die "could not create a staging file in $BIN_DIR"
-cp "$tmpdir/$member" "$candidate" || die "could not stage $candidate"
+cp "$tmpdir/omp-profile" "$candidate" || die "could not stage $candidate"
 chmod 0755 "$candidate" || die "could not chmod $candidate"
 
 candidate_version="$("$candidate" --version 2>/dev/null)" \
     || die "candidate binary could not run with --version; refusing to replace the installed binary"
-# Pre-rename binaries report `omp-topology <version>`; current ones
-# report `omp-profile <version>`. Both must match the resolved tag.
-if [ "$member" = "omp-topology" ]; then
-    expected_version="omp-topology $version"
-else
-    expected_version="omp-profile $version"
-fi
-if [ "$candidate_version" != "$expected_version" ]; then
-    die "candidate binary reports '${candidate_version:-no version output}', expected '$expected_version'; refusing to replace the installed binary"
+if [ "$candidate_version" != "omp-profile $version" ]; then
+    die "candidate binary reports '${candidate_version:-no version output}', expected 'omp-profile $version'; refusing to replace the installed binary"
 fi
 
 mv -f "$candidate" "$BIN_DIR/omp-profile" \

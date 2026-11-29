@@ -92,28 +92,17 @@ jobs:
           "$bin" --version
 
       - name: Package artifact
-        # Every target publishes two archives with identical contents:
-        # the current `omp-profile` name and a legacy `omp-topology`
-        # name (same binary, member renamed). Clients released up to
-        # v0.3.0 hard-code the old asset and member names, so the legacy
-        # copy is what lets them self-update to this release.
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
           asset="omp-profile-${version}-${{ matrix.target }}.tar.gz"
-          legacy_asset="omp-topology-${version}-${{ matrix.target }}.tar.gz"
           tar -C "target/${{ matrix.target }}/release" -czf "$asset" omp-profile
-          legacy_dir="$(mktemp -d)"
-          cp "target/${{ matrix.target }}/release/omp-profile" "$legacy_dir/omp-topology"
-          tar -C "$legacy_dir" -czf "$legacy_asset" omp-topology
-          rm -rf "$legacy_dir"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
             omp-profile-*-${{ matrix.target }}.tar.gz
-            omp-topology-*-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   release:
@@ -145,10 +134,10 @@ jobs:
           }
 
       - name: Generate SHA256SUMS
-        # One signed manifest covers both the current and the legacy
-        # asset names; clients select their exact filename from it.
+        # One signed manifest covers every target's asset; clients select
+        # their exact filename from it.
         working-directory: dist
-        run: sha256sum omp-profile-*.tar.gz omp-topology-*.tar.gz | sort -k 2 > SHA256SUMS
+        run: sha256sum omp-profile-*.tar.gz | sort -k 2 > SHA256SUMS
 
       - name: Sign SHA256SUMS (fail closed on missing/invalid secret)
         env:

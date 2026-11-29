@@ -77,15 +77,18 @@ Always select the standalone package source explicitly when listing or previewin
 
 ```sh
 PROFILE_SLUG=your-profile-slug
+PROFILE_TMP=$(mktemp -d)
+trap 'rm -rf "$PROFILE_TMP"' EXIT
 omp-profile list --source .
 omp-profile install -t "$PROFILE_SLUG" --source . \
-  --dry-run --agent-dir "$(mktemp -d)/agent"
+  --dry-run --agent-dir "$PROFILE_TMP/agent"
 ```
 
 The install command above is a validation preview only: `--dry-run` changes
-nothing, and its `--agent-dir` points at a throwaway temporary directory that
-is discarded afterwards. It is not an installation command; do not turn it
-into one by removing `--dry-run`, since a real install must target a
+no profile state. It does create a temporary target directory, which the
+`trap` above removes when the shell exits — the directory is not discarded
+automatically without that cleanup. It is not an installation command; do not
+turn it into one by removing `--dry-run`, since a real install must target a
 persistent profile rather than a temporary directory. Confirm that `list`
 shows the expected name, version, and description, and inspect the dry-run
 plan and its file set before installing. The `/agent` basename in the example

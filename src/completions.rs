@@ -101,6 +101,15 @@ pub(crate) fn script(shell: &str) -> Option<&'static str> {
         fi
         words+=("")
     fi
+    # words[0] is the executable as typed, possibly a path. Ask that
+    # executable for its own completions when its basename is the
+    # registered name; anything else falls back to omp-profile.
+    local command_name=omp-profile
+    if (( ${#words[@]} > 0 )); then
+        if [[ ${words[0]##*/} == omp-profile ]]; then
+            command_name=${words[0]}
+        fi
+    fi
     words=("${words[@]:1}")
     local -a normalized_words=()
     local i last_index
@@ -134,7 +143,7 @@ pub(crate) fn script(shell: &str) -> Option<&'static str> {
     COMPREPLY=()
     while IFS= read -r -d '' candidate; do
         COMPREPLY+=("$candidate")
-    done < <(command omp-profile __complete -- "${words[@]}")
+    done < <(command "$command_name" __complete -- "${words[@]}")
 }
 complete -o nosort -o filenames -F _omp_profile_complete omp-profile
 "#,
@@ -320,7 +329,17 @@ complete -o nosort -o filenames -F _omp_profile_complete omp-profile
     if test (count $current) -eq 0
         set current ''
     end
-    command omp-profile __complete -- $words "$current" | string split0
+    # Invoke the command as typed (the first word of the process) when its
+    # basename is the registered name; fall back to the canonical name
+    # otherwise (e.g. an env-var assignment prefix).
+    set -l command_name omp-profile
+    if test (count $words) -gt 0
+        set -l first_name (string replace -r -- '^.*/' '' -- $words[1])
+        if test "$first_name" = omp-profile
+            set command_name $words[1]
+        end
+    end
+    command $command_name __complete -- $words "$current" | string split0
 end
 complete -c omp-profile -f -a '(__omp_profile_complete)'
 "#,
@@ -334,7 +353,7 @@ completion_words=("${(@)words[2,CURRENT]}")
 candidates=()
 while IFS= read -r -d "" candidate; do
     candidates+=("$candidate")
-done < <(command omp-profile __complete -- "${completion_words[@]}")
+done < <(command "${words[1]:-omp-profile}" __complete -- "${completion_words[@]}")
 compadd -- "${candidates[@]}"
 "#,
         ),
@@ -402,10 +421,13 @@ pub(crate) fn complete(words: Vec<OsString>) {
 }
 
 fn normalize_words(mut words: Vec<OsString>) -> Vec<OsString> {
-    let command_is_present = words
-        .first()
-        .is_some_and(|word| Path::new(word).file_name() == Some(OsStr::new("omp-profile")));
-    if !command_is_present {
+    // The shell adapters pass the command word first, possibly as a path;
+    // rewrite the current CLI root to the canonical `omp-profile` so Clap
+    // always parses the same root.
+    let root = words.first().and_then(|word| Path::new(word).file_name());
+    if root == Some(OsStr::new("omp-profile")) {
+        words[0] = OsString::from("omp-profile");
+    } else {
         words.insert(0, OsString::from("omp-profile"));
     }
     words

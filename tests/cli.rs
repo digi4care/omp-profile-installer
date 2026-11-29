@@ -1355,14 +1355,11 @@ fn completion_script(temp: &TestDir, shell: &str, script_path: &Path) {
 
 fn completion_runtime_path(temp: &TestDir) -> std::ffi::OsString {
     let binary = Path::new(env!("CARGO_BIN_EXE_omp-profile"));
-    let mut entries = vec![
-        binary
-            .parent()
-            .expect("CLI binary has no parent")
-            .to_path_buf(),
-        temp.0.join("bin"),
-        temp.0.join("doctor-bin"),
-    ];
+    let mut entries = vec![binary
+        .parent()
+        .expect("CLI binary has no parent")
+        .to_path_buf()];
+    entries.extend([temp.0.join("bin"), temp.0.join("doctor-bin")]);
     if let Some(path) = std::env::var_os("PATH") {
         entries.extend(std::env::split_paths(&path));
     }
@@ -1392,6 +1389,7 @@ fn shell_command(temp: &TestDir, shell: &str, script: &Path, line: &str) -> Comm
         .env("ZDOTDIR", temp.0.join("zsh-home"));
     command
 }
+
 
 fn zsh_completion_candidates(temp: &TestDir, script: &Path, line: &str) -> String {
     let zsh_dir = temp.0.join("zsh-fpath");
@@ -1478,7 +1476,7 @@ COMP_TYPE=9
 read -r -a COMP_WORDS <<< "$COMP_LINE"
 if [[ "$COMP_LINE" == *" " ]]; then COMP_WORDS+=(""); fi
 COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
-registration=$(complete -p omp-profile 2>/dev/null) || exit 82
+registration=$(complete -p "${COMP_WORDS[0]}" 2>/dev/null) || exit 82
 read -r -a registration_words <<< "$registration"
 completion_function=""
 for ((i = 0; i < ${#registration_words[@]}; i++)); do

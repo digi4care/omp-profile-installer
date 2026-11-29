@@ -21,13 +21,15 @@ The rules tell an agent to follow repository instructions, stay within the user'
 From the installer repository root, list the package and run a dry run to validate it before installing:
 
 ```sh
+PROFILE_TMP=$(mktemp -d)
+trap 'rm -rf "$PROFILE_TMP"' EXIT
 omp-profile list --source ./omp-profile-example/profile
 omp-profile install -t omp-profile-example \
   --source ./omp-profile-example/profile \
-  --dry-run --agent-dir "$(mktemp -d)/agent"
+  --dry-run --agent-dir "$PROFILE_TMP/agent"
 ```
 
-This command is a validation check only: it changes nothing, and its `--agent-dir` points at a throwaway temporary directory that is discarded afterwards. Review the reported file set to confirm the package resolves and plans correctly; do not treat this command as an installation.
+This command is a validation check only: it changes no profile state, and its `--agent-dir` points at a temporary directory that the `trap` above removes when the shell exits. Review the reported file set to confirm the package resolves and plans correctly; do not treat this command as an installation.
 
 ## Install the profile
 
