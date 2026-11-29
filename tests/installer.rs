@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-const TOPOLOGY: &str = "digital-product-studio";
+const PROFILE: &str = "digital-product-studio";
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 struct TestDir(PathBuf);
@@ -24,7 +24,7 @@ impl TestDir {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "omp-topology-installer-{}-{unique}-{id}",
+            "omp-profile-installer-{}-{unique}-{id}",
             std::process::id()
         ));
         fs::create_dir(&path).expect("failed to create isolated test directory");
@@ -145,7 +145,7 @@ fn run_cli_with_skills(
 }
 
 fn default_legacy_source(temp: &TestDir) -> PathBuf {
-    local_topology_source(
+    local_profile_source(
         temp,
         "task:\n  eager: always\n  autoParallel: on\n  maxConcurrency: 4\n  maxRecursionDepth: 2\ntool:\n  web:\n    enabled: true\n    merge: patch\n",
         &[
@@ -162,34 +162,34 @@ fn default_legacy_source(temp: &TestDir) -> PathBuf {
     )
 }
 
-fn local_topology_source(temp: &TestDir, config: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    local_named_topology_source(temp, "source", TOPOLOGY, config, files)
+fn local_profile_source(temp: &TestDir, config: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    local_named_profile_source(temp, "source", PROFILE, config, files)
 }
 
-fn local_named_topology_source(
+fn local_named_profile_source(
     temp: &TestDir,
     source_name: &str,
-    topology_name: &str,
+    profile_name: &str,
     config: &str,
     files: &[(&str, &[u8])],
 ) -> PathBuf {
     let source = temp.0.join(source_name);
-    let topology = source.join("topologies").join(topology_name);
-    let agent = topology.join("agent");
-    fs::create_dir_all(&agent).expect("failed to create local topology fixture");
+    let profile = source.join("profiles").join(profile_name);
+    let agent = profile.join("agent");
+    fs::create_dir_all(&agent).expect("failed to create local profile fixture");
     fs::write(
-        topology.join("topology.yml"),
+        profile.join("config.yml"),
         format!(
-            "name: {topology_name}\nversion: 1.0.0\ndescription: installer fixture\ninstallable: true\n"
+            "name: {profile_name}\nversion: 1.0.0\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to write local topology metadata");
-    fs::write(agent.join("config.yml"), config).expect("failed to write local topology config");
+    .expect("failed to write local profile metadata");
+    fs::write(agent.join("config.yml"), config).expect("failed to write local profile config");
     for (relative, contents) in files {
         let path = agent.join(relative);
-        fs::create_dir_all(path.parent().expect("topology file has no parent"))
-            .expect("failed to create local topology file parent");
-        fs::write(path, contents).expect("failed to write local topology file");
+        fs::create_dir_all(path.parent().expect("profile file has no parent"))
+            .expect("failed to create local profile file parent");
+        fs::write(path, contents).expect("failed to write local profile file");
     }
     source
 }
@@ -249,7 +249,7 @@ fn install_from_source(
     extra_args: &[&str],
 ) -> Output {
     let source = source.to_str().expect("local source path is not UTF-8");
-    let mut args = vec!["install", "-t", TOPOLOGY, "--source", source];
+    let mut args = vec!["install", "--profile", PROFILE, "--source", source];
     args.extend_from_slice(extra_args);
     run_cli(temp, agent_dir, &args)
 }
@@ -288,11 +288,11 @@ fn run_install_from_source_with_path(
     command
         .args([
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--alias",
             alias,
@@ -348,7 +348,7 @@ fn installer_alias_preflight_refuses_path_executable_before_mutation() {
     let temp = TestDir::new();
     let path_dir = create_path_dir(&temp);
     let executable = add_path_executable(&path_dir, "teddy");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let agent_dir = temp.0.join("agent");
     assert!(!agent_dir.exists(), "test target must begin absent");
     assert!(
@@ -364,9 +364,7 @@ fn installer_alias_preflight_refuses_path_executable_before_mutation() {
         "install unexpectedly succeeded despite PATH executable collision; target_exists={}, state_home_exists={}, registry_exists={}\nstdout:\n{}\nstderr:\n{}",
         agent_dir.exists(),
         temp.state_home().exists(),
-        temp.state_home()
-            .join("omp-topology/registry.json")
-            .exists(),
+        temp.state_home().join("omp-profile/registry.json").exists(),
         String::from_utf8_lossy(&output.stdout),
         stderr
     );
@@ -400,7 +398,7 @@ fn installer_alias_preflight_refuses_path_executable_during_dry_run() {
     let temp = TestDir::new();
     let path_dir = create_path_dir(&temp);
     let executable = add_path_executable(&path_dir, "teddy");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let agent_dir = temp.0.join("agent");
 
     let output =
@@ -411,9 +409,7 @@ fn installer_alias_preflight_refuses_path_executable_during_dry_run() {
         "dry-run unexpectedly succeeded despite PATH executable collision; target_exists={}, state_home_exists={}, registry_exists={}\nstdout:\n{}\nstderr:\n{}",
         agent_dir.exists(),
         temp.state_home().exists(),
-        temp.state_home()
-            .join("omp-topology/registry.json")
-            .exists(),
+        temp.state_home().join("omp-profile/registry.json").exists(),
         String::from_utf8_lossy(&output.stdout),
         stderr
     );
@@ -451,7 +447,7 @@ fn installer_alias_preflight_allows_non_executable_path_file() {
     permissions.set_mode(0o644);
     fs::set_permissions(&same_named_file, permissions)
         .expect("failed to mark PATH fixture non-executable");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let agent_dir = temp.0.join("agent");
 
     let output =
@@ -462,7 +458,7 @@ fn installer_alias_preflight_allows_non_executable_path_file() {
         b"payload"
     );
     let registry: serde_json::Value = serde_json::from_slice(
-        &fs::read(temp.state_home().join("omp-topology/registry.json"))
+        &fs::read(temp.state_home().join("omp-profile/registry.json"))
             .expect("successful install did not register its profile install ID"),
     )
     .expect("registry is not valid JSON");
@@ -478,7 +474,7 @@ fn installer_alias_preflight_allows_distinct_alias_when_other_executable_exists(
     let temp = TestDir::new();
     let path_dir = create_path_dir(&temp);
     add_path_executable(&path_dir, "teddy");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let agent_dir = temp.0.join("agent");
 
     let output = run_install_from_source_with_path(
@@ -495,7 +491,7 @@ fn installer_alias_preflight_allows_distinct_alias_when_other_executable_exists(
         b"payload"
     );
     let registry: serde_json::Value = serde_json::from_slice(
-        &fs::read(temp.state_home().join("omp-topology/registry.json"))
+        &fs::read(temp.state_home().join("omp-profile/registry.json"))
             .expect("successful install did not register its profile install ID"),
     )
     .expect("registry is not valid JSON");
@@ -520,7 +516,7 @@ fn installer_same_install_id_upsert_allows_alias_matching_path_executable() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let source = source.to_str().expect("source path is not UTF-8");
     let omp_log = temp.0.join("omp-invocations.log");
     let alias_marker = temp.0.join("omp-alias-created");
@@ -546,11 +542,11 @@ fn installer_same_install_id_upsert_allows_alias_matching_path_executable() {
     let first = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--install-id",
             "teddy",
@@ -570,11 +566,11 @@ fn installer_same_install_id_upsert_allows_alias_matching_path_executable() {
     let second = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--install-id",
             "teddy",
@@ -618,7 +614,7 @@ fn installer_same_install_id_upsert_allows_alias_matching_path_executable() {
 #[test]
 fn installer_install_id_collision_refuses_another_target_without_mutation() {
     let temp = TestDir::new();
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let existing_agent_dir = temp.0.join("existing-agent");
     let requested_agent_dir = temp.0.join("requested-agent");
     let install_id = "registered-teddy";
@@ -630,7 +626,7 @@ fn installer_install_id_collision_refuses_another_target_without_mutation() {
         &["--install-id", install_id],
     );
     assert_success(&initial);
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("initial install omitted registry");
     let state_before = file_snapshot(&temp.state_home());
     let target_before = file_snapshot(&existing_agent_dir);
@@ -716,17 +712,17 @@ fn installer_alias_preflight_refuses_before_named_profile_resolution() {
         std::iter::once(path_dir).chain(std::env::split_paths(&inherited_path)),
     )
     .expect("failed to build isolated PATH");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let source = source.to_str().expect("local source path is not UTF-8");
 
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--alias",
             "teddy",
@@ -741,7 +737,7 @@ fn installer_alias_preflight_refuses_before_named_profile_resolution() {
     let omp_invoked = omp_log.exists();
     let omp_log_contents = fs::read_to_string(&omp_log).unwrap_or_default();
     let state_home = temp.state_home();
-    let registry_path = state_home.join("omp-topology/registry.json");
+    let registry_path = state_home.join("omp-profile/registry.json");
     assert!(
         !output.status.success(),
         "install unexpectedly proceeded despite PATH executable collision; omp_invoked={omp_invoked}, omp_log={omp_log_contents:?}, profile_root_exists={}, target_exists={}, state_home_exists={}, registry_exists={}\nstdout:\n{}\nstderr:\n{}",
@@ -780,7 +776,7 @@ fn installer_alias_preflight_refuses_before_named_profile_resolution() {
 
 #[cfg(unix)]
 #[test]
-fn install_alias_invokes_omp_after_registering_topology() {
+fn install_alias_invokes_omp_after_registering_profile() {
     let temp = TestDir::new();
     let profile = "demo";
     let agent_dir = temp
@@ -788,7 +784,7 @@ fn install_alias_invokes_omp_after_registering_topology() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_named_topology_source(
+    let source = local_named_profile_source(
         &temp,
         "source",
         "alpha",
@@ -824,11 +820,11 @@ fn install_alias_invokes_omp_after_registering_topology() {
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "--topology",
+            "--profile",
             "alpha",
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--alias",
             "omp-demo",
@@ -843,16 +839,16 @@ fn install_alias_invokes_omp_after_registering_topology() {
         .expect("failed to execute installer with named profile");
     assert_success(&output);
     assert_eq!(
-        fs::read(agent_dir.join("payload.txt")).expect("topology payload was not installed"),
+        fs::read(agent_dir.join("payload.txt")).expect("profile payload was not installed"),
         b"installed alpha"
     );
 
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("registry is missing"))
             .expect("registry is not valid JSON");
     assert_eq!(
-        registry["aliases"]["demo"]["topology"], "alpha",
+        registry["aliases"]["demo"]["profile"], "alpha",
         "registry did not retain the install under its profile-derived install ID"
     );
     assert_eq!(
@@ -893,7 +889,7 @@ fn install_id_and_shell_alias_have_independent_roles() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_named_topology_source(
+    let source = local_named_profile_source(
         &temp,
         "source",
         "alpha",
@@ -929,11 +925,11 @@ fn install_id_and_shell_alias_have_independent_roles() {
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "--topology",
+            "--profile",
             "alpha",
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--install-id",
             "internal-demo",
@@ -950,11 +946,11 @@ fn install_id_and_shell_alias_have_independent_roles() {
         .expect("failed to execute installer with named profile");
     assert_success(&output);
     assert_eq!(
-        fs::read(agent_dir.join("payload.txt")).expect("topology payload was not installed"),
+        fs::read(agent_dir.join("payload.txt")).expect("profile payload was not installed"),
         b"installed alpha"
     );
 
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("registry is missing"))
             .expect("registry is not valid JSON");
@@ -999,7 +995,7 @@ fn install_id_and_shell_alias_have_independent_roles() {
 fn installer_regression_dry_run_file_update_tracks_manifest() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "task:\n  eager: always\n",
         &[("rules.md", b"source v1\n")],
@@ -1012,13 +1008,10 @@ fn installer_regression_dry_run_file_update_tracks_manifest() {
     assert_eq!(fs::read(&target_file).unwrap(), b"source v1\n");
 
     fs::write(
-        source
-            .join("topologies")
-            .join(TOPOLOGY)
-            .join("agent/rules.md"),
+        source.join("profiles").join(PROFILE).join("agent/rules.md"),
         b"source v2\n",
     )
-    .expect("failed to update local topology source file");
+    .expect("failed to update local profile source file");
     let dry_run = install_from_source(&temp, &agent_dir, &source, &["--dry-run"]);
     assert_success(&dry_run);
     let report = output_text(&dry_run);
@@ -1048,7 +1041,7 @@ fn installer_regression_relative_target_path_installs() {
     let cwd = temp.0.join("caller");
     fs::create_dir_all(&cwd).expect("failed to create caller working directory");
     let relative_agent = Path::new("relative-agent");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "task:\n  eager: always\n",
         &[("relative.md", b"relative target fixture\n")],
@@ -1058,7 +1051,7 @@ fn installer_regression_relative_target_path_installs() {
         &temp,
         relative_agent,
         &cwd,
-        &["install", "-t", TOPOLOGY, "--source", source_arg],
+        &["install", "--profile", PROFILE, "--source", source_arg],
     );
     assert_success(&output);
     assert!(
@@ -1072,14 +1065,14 @@ fn installer_regression_boolean_value_survives_install_remove() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
-    let source = local_topology_source(&temp, "task:\n  eager: always\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\n", &[]);
     let config = agent_dir.join("config.yml");
     fs::write(&config, "task:\n  eager: TRUE\n").expect("failed to seed config");
 
     let installed = install_from_source(&temp, &agent_dir, &source, &["--config-merge"]);
     assert_success(&installed);
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&removed);
 
     let restored = fs::read_to_string(&config).expect("remove deleted config.yml");
@@ -1093,7 +1086,7 @@ fn installer_regression_boolean_value_survives_install_remove() {
 fn installer_regression_numeric_nested_mapping_refuses_ambiguous_key() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "task:\n  \"123\":\n    owned: true\n",
         &[("RULES.md", b"fixture source file\n")],
@@ -1106,7 +1099,7 @@ fn installer_regression_numeric_nested_mapping_refuses_ambiguous_key() {
     let output = install_from_source(&temp, &agent_dir, &source, &["--config-merge"]);
     assert!(
         !output.status.success(),
-        "installer guessed that a numeric key matched the topology's string key"
+        "installer guessed that a numeric key matched the profile's string key"
     );
     let report = output_text(&output);
     assert!(
@@ -1120,7 +1113,7 @@ fn installer_regression_numeric_nested_mapping_refuses_ambiguous_key() {
     );
     assert!(
         !agent_dir.join("RULES.md").exists(),
-        "installer wrote topology files before refusing the ambiguous key"
+        "installer wrote profile files before refusing the ambiguous key"
     );
     assert!(
         !manifest_path(&temp, &agent_dir).exists(),
@@ -1133,7 +1126,7 @@ fn installer_regression_rollback_restores_dropped_file_mode() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     let skills_dir = temp.0.join("skills");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "task:\n  eager: always\n",
         &[("retired.md", b"retired source file\n")],
@@ -1149,7 +1142,7 @@ fn installer_regression_rollback_restores_dropped_file_mode() {
     let blocked_parent = skills_dir.join("blocked");
     fs::create_dir_all(&skills_dir).expect("failed to create skills root");
     fs::write(&blocked_parent, b"not a directory\n").expect("failed to block later skills write");
-    let source_agent = source.join("topologies").join(TOPOLOGY).join("agent");
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
     fs::remove_file(source_agent.join("retired.md")).expect("failed to drop source file");
     let blocked_skill = source_agent.join("skills/blocked/child.md");
     fs::create_dir_all(blocked_skill.parent().unwrap())
@@ -1186,7 +1179,7 @@ fn installer_regression_rollback_restores_dropped_file_mode() {
 fn installer_regression_empty_maps_survive_config_merge() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "task:\n  eager: always\nsourceEmpty: {}\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\nsourceEmpty: {}\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     fs::write(&config, "localEmpty: {}\ntask:\n  eager: always\n")
@@ -1207,7 +1200,7 @@ fn installer_regression_empty_maps_survive_config_merge() {
 fn installer_regression_exact_empty_map_preserves_live_entries() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "foo: {}\n", &[]);
+    let source = local_profile_source(&temp, "foo: {}\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     fs::write(&config, "foo:\n  bar: baz\n").expect("failed to seed live config");
@@ -1217,7 +1210,7 @@ fn installer_regression_exact_empty_map_preserves_live_entries() {
     let merged = fs::read_to_string(config).expect("merged config disappeared");
     assert!(
         merged.contains("foo:\n  bar: baz"),
-        "topology empty map replaced the live nonempty map:\n{merged}"
+        "profile empty map replaced the live nonempty map:\n{merged}"
     );
 }
 
@@ -1225,7 +1218,7 @@ fn installer_regression_exact_empty_map_preserves_live_entries() {
 fn installer_regression_exact_numeric_key_collision() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "foo:\n  1: true\n", &[]);
+    let source = local_profile_source(&temp, "foo:\n  1: true\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     let original = b"foo:\n  1: false\n";
@@ -1260,7 +1253,7 @@ fn installer_regression_exact_numeric_key_collision() {
 fn installer_regression_numeric_keys_are_preserved_during_merge() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "task:\n  eager: always\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     fs::write(
@@ -1279,10 +1272,10 @@ fn installer_regression_numeric_keys_are_preserved_during_merge() {
 }
 
 #[test]
-fn installer_regression_explicit_null_root_accepts_topology_merge() {
+fn installer_regression_explicit_null_root_accepts_profile_merge() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "task:\n  eager: always\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     fs::write(&config, "null\n").expect("failed to seed explicit-null config");
@@ -1292,7 +1285,7 @@ fn installer_regression_explicit_null_root_accepts_topology_merge() {
     let merged = fs::read_to_string(config).expect("merged config disappeared");
     assert!(
         merged.contains("task:") && merged.contains("eager: always"),
-        "explicit-null config root was not replaced with the topology mapping:\n{merged}"
+        "explicit-null config root was not replaced with the profile mapping:\n{merged}"
     );
 }
 
@@ -1300,7 +1293,7 @@ fn installer_regression_explicit_null_root_accepts_topology_merge() {
 fn installer_regression_tagged_mapping_survives_config_merge() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "task:\n  eager: always\n  enabled: true\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\n  enabled: true\n", &[]);
     fs::create_dir_all(&agent_dir).expect("failed to create config target");
     let config = agent_dir.join("config.yml");
     fs::write(
@@ -1376,7 +1369,7 @@ fn file_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 fn state_snapshot_without_manifest(state_home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let root = state_home.join("omp-topology");
+    let root = state_home.join("omp-profile");
     files_under(&root)
         .into_iter()
         .filter(|path| path.file_name().is_none_or(|name| name != "manifest.json"))
@@ -1410,7 +1403,7 @@ fn percent_encode_path(path: &Path) -> String {
 fn manifest_path(temp: &TestDir, agent_dir: &Path) -> PathBuf {
     let resolved_agent = fs::canonicalize(agent_dir).expect("failed to resolve agent directory");
     temp.state_home()
-        .join("omp-topology")
+        .join("omp-profile")
         .join(percent_encode_path(&resolved_agent))
         .join("manifest.json")
 }
@@ -1423,7 +1416,7 @@ fn block_manifest_write(temp: &TestDir, agent_dir: &Path) {
 }
 
 #[test]
-fn install_merges_topology_config_preserving_user_content() {
+fn install_merges_profile_config_preserving_user_content() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
@@ -1449,10 +1442,10 @@ unrelated:
         &agent_dir,
         &[
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--config-merge",
-            "--config-precedence=topology",
+            "--config-precedence=profile",
         ],
     );
     assert_success(&output);
@@ -1500,10 +1493,10 @@ unrelated:
         &agent_dir,
         &[
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--config-merge",
-            "--config-precedence=topology",
+            "--config-precedence=profile",
         ],
     );
     assert_success(&reinstall);
@@ -1537,7 +1530,7 @@ fn fresh_install_migrates_auto_parallel_and_reinstall_is_a_noop() {
     let config = agent_dir.join("config.yml");
     assert!(!config.exists(), "test requires an initially absent config");
 
-    let first = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY]);
+    let first = run_cli(&temp, &agent_dir, &["install", "--profile", PROFILE]);
     assert_success(&first);
     let first_config = fs::read(&config).expect("fresh install did not write config.yml");
     let first_text = String::from_utf8_lossy(&first_config);
@@ -1549,7 +1542,7 @@ fn fresh_install_migrates_auto_parallel_and_reinstall_is_a_noop() {
         !first_text.contains("autoParallel: on"),
         "fresh config retained the YAML 1.1 spelling:\n{first_text}"
     );
-    let install_snapshot = files_under(&temp.state_home().join("omp-topology"))
+    let install_snapshot = files_under(&temp.state_home().join("omp-profile"))
         .into_iter()
         .find(|path| path.file_name().is_some_and(|name| name == "snapshot.json"))
         .expect("fresh install omitted transaction snapshot");
@@ -1568,7 +1561,7 @@ fn fresh_install_migrates_auto_parallel_and_reinstall_is_a_noop() {
     );
     let first_backups = state_snapshot_without_manifest(&temp.state_home());
 
-    let second = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY]);
+    let second = run_cli(&temp, &agent_dir, &["install", "--profile", PROFILE]);
     assert_success(&second);
     assert_eq!(
         fs::read(&config).expect("failed to reread config.yml"),
@@ -1589,7 +1582,7 @@ fn failed_manifest_write_rolls_back_a_new_config_to_absent() {
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     block_manifest_write(&temp, &agent_dir);
 
-    let output = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY]);
+    let output = run_cli(&temp, &agent_dir, &["install", "--profile", PROFILE]);
     assert!(
         !output.status.success(),
         "install unexpectedly succeeded despite blocked manifest write"
@@ -1624,7 +1617,7 @@ fn failed_manifest_write_preserves_existing_config_mode_during_rollback() {
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -1651,7 +1644,7 @@ fn malformed_manifest_hash_fails_closed_without_overwriting_an_edited_file() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let first = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY]);
+    let first = run_cli(&temp, &agent_dir, &["install", "--profile", PROFILE]);
     assert_success(&first);
 
     let owned_file = agent_dir.join("agents/marketing.md");
@@ -1678,7 +1671,7 @@ fn malformed_manifest_hash_fails_closed_without_overwriting_an_edited_file() {
     let second = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !second.status.success(),
@@ -1704,7 +1697,7 @@ fn remove_does_not_prune_an_external_directory_through_a_symlinked_parent() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let installed = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY]);
+    let installed = run_cli(&temp, &agent_dir, &["install", "--profile", PROFILE]);
     assert_success(&installed);
 
     let manifest = manifest_path(&temp, &agent_dir);
@@ -1719,7 +1712,7 @@ fn remove_does_not_prune_an_external_directory_through_a_symlinked_parent() {
     fs::create_dir_all(&external_child).expect("failed to create external directory");
     symlink(&outside, &skills_link).expect("failed to link agent skills path outside");
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert!(
         !removed.status.success(),
         "remove accepted a symlinked skills parent resolving outside ~/.omp:\n{}",
@@ -1750,30 +1743,30 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     let temp = TestDir::new();
 
     let outside_cwd = temp.0.join("outside-cwd");
-    let source = local_named_topology_source(
+    let source = local_named_profile_source(
         &temp,
         "legacy-catalog",
-        TOPOLOGY,
+        PROFILE,
         "task:\n  eager: always\n  autoParallel: true\n",
         &[("catalog.md", b"legacy catalog payload\n")],
     );
-    let decoy_topology = outside_cwd.join("topologies").join(TOPOLOGY);
-    fs::create_dir_all(decoy_topology.join("agent")).expect("failed to create decoy topology");
+    let decoy_profile = outside_cwd.join("profiles").join(PROFILE);
+    fs::create_dir_all(decoy_profile.join("agent")).expect("failed to create decoy profile");
     fs::write(
-        decoy_topology.join("topology.yml"),
+        decoy_profile.join("config.yml"),
         "name: digital-product-studio\n\
          version: 9.9.9\n\
-         description: unrelated current-directory topology\n\
+         description: unrelated current-directory profile\n\
          installable: true\n",
     )
-    .expect("failed to seed decoy topology metadata");
-    fs::write(decoy_topology.join("agent/config.yml"), "decoy: true\n")
-        .expect("failed to seed decoy topology config");
+    .expect("failed to seed decoy profile metadata");
+    fs::write(decoy_profile.join("agent/config.yml"), "decoy: true\n")
+        .expect("failed to seed decoy profile config");
     fs::write(
-        decoy_topology.join("agent/decoy.md"),
-        "wrong topology source\n",
+        decoy_profile.join("agent/decoy.md"),
+        "wrong profile source\n",
     )
-    .expect("failed to seed decoy topology file");
+    .expect("failed to seed decoy profile file");
     let source_arg = source.to_str().expect("fixture source path is not UTF-8");
 
     let listing = cli_command(&temp, &outside_cwd)
@@ -1788,7 +1781,7 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     );
     assert!(
         !listing_text.contains("9.9.9"),
-        "list selected the unrelated current-directory topology:\n{listing_text}"
+        "list selected the unrelated current-directory profile:\n{listing_text}"
     );
 
     let agent_dir = temp.0.join("agent");
@@ -1796,7 +1789,7 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
         &temp,
         &agent_dir,
         &outside_cwd,
-        &["install", "-t", TOPOLOGY, "--source", source_arg],
+        &["install", "--profile", PROFILE, "--source", source_arg],
     );
     assert_success(&installed);
     assert!(
@@ -1805,7 +1798,7 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     );
     assert!(
         !agent_dir.join("decoy.md").exists(),
-        "install used topology files from the caller's working directory"
+        "install used profile files from the caller's working directory"
     );
     let config = fs::read_to_string(agent_dir.join("config.yml"))
         .expect("install did not create config from the legacy catalog");
@@ -1815,7 +1808,7 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     );
     assert!(
         !config.contains("decoy: true"),
-        "install used topology config from the caller's working directory:\n{config}"
+        "install used profile config from the caller's working directory:\n{config}"
     );
 }
 
@@ -1829,7 +1822,7 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
     assert_success(&listing);
     let listing: serde_json::Value =
         serde_json::from_slice(&listing.stdout).expect("list output is not valid JSON");
-    let packages = listing["topologies"]
+    let packages = listing["profiles"]
         .as_array()
         .expect("list output omitted the package array");
     assert_eq!(
@@ -1851,7 +1844,7 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
         &agent_dir,
         &[
             "install",
-            "-t",
+            "--profile",
             "omp-profile-example",
             "--source",
             source_arg,
@@ -1867,13 +1860,13 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
 }
 
 #[test]
-fn list_and_install_resolve_root_level_topology_source() {
+fn list_and_install_resolve_root_level_profile_source() {
     let temp = TestDir::new();
     let source = temp.0.join("root-package");
     let agent = source.join("agent");
     fs::create_dir_all(&agent).expect("failed to create root-level package agent directory");
     fs::write(
-        source.join("topology.yml"),
+        source.join("config.yml"),
         "name: root-package-contract\n\
          version: 1.0.0\n\
          description: root-level source fixture\n\
@@ -1890,7 +1883,7 @@ fn list_and_install_resolve_root_level_topology_source() {
     assert_success(&listing);
     let listing: serde_json::Value =
         serde_json::from_slice(&listing.stdout).expect("list output is not valid JSON");
-    let packages = listing["topologies"]
+    let packages = listing["profiles"]
         .as_array()
         .expect("list output omitted the package array");
     assert_eq!(
@@ -1907,7 +1900,7 @@ fn list_and_install_resolve_root_level_topology_source() {
         &agent_dir,
         &[
             "install",
-            "-t",
+            "--profile",
             "root-package-contract",
             "--source",
             source_arg,
@@ -1924,6 +1917,83 @@ fn list_and_install_resolve_root_level_topology_source() {
     assert!(config.contains("rootPackageContract: true"), "{config}");
 }
 
+// Spelled via constants so the old layout cannot be confused with the
+// current fixture layout used everywhere else in this file.
+const RETIRED_MANIFEST: &str = "topology.yml";
+const RETIRED_CATALOG: &str = "topologies";
+
+#[test]
+fn list_rejects_retired_topologies_catalog_layout() {
+    let temp = TestDir::new();
+    let source = temp.0.join("retired-catalog");
+    let package = source.join(RETIRED_CATALOG).join(PROFILE);
+    let agent = package.join("agent");
+    fs::create_dir_all(&agent).expect("failed to create retired catalog fixture");
+    fs::write(
+        package.join(RETIRED_MANIFEST),
+        format!(
+            "name: {PROFILE}\nversion: 1.0.0\ndescription: retired catalog fixture\ninstallable: true\n"
+        ),
+    )
+    .expect("failed to write retired catalog manifest");
+    fs::write(agent.join("config.yml"), "retiredCatalog: true\n")
+        .expect("failed to write retired catalog overlay");
+    let source_arg = source.to_str().expect("local source path is not UTF-8");
+
+    let listing = run_cli_without_agent_dir(&temp, &["list", "--source", source_arg, "--json"]);
+    let text = output_text(&listing);
+    assert!(
+        !listing.status.success(),
+        "list accepted the retired topologies/ catalog layout:\n{text}"
+    );
+    assert!(
+        text.contains("retired") && text.contains("config.yml") && text.contains("profiles/"),
+        "list rejection did not explain the v0.4 source layout rename:\n{text}"
+    );
+}
+
+#[test]
+fn install_rejects_retired_root_topology_yml_manifest() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let source = temp.0.join("retired-root-package");
+    let agent = source.join("agent");
+    fs::create_dir_all(&agent).expect("failed to create retired root package fixture");
+    fs::write(
+        source.join(RETIRED_MANIFEST),
+        "name: retired-root\nversion: 1.0.0\ndescription: retired root fixture\ninstallable: true\n",
+    )
+    .expect("failed to write retired root package manifest");
+    fs::write(agent.join("config.yml"), "retiredRoot: true\n")
+        .expect("failed to write retired root package overlay");
+    let source_arg = source.to_str().expect("local source path is not UTF-8");
+
+    let installed = run_cli(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            "retired-root",
+            "--source",
+            source_arg,
+        ],
+    );
+    let text = output_text(&installed);
+    assert!(
+        !installed.status.success(),
+        "install accepted the retired topology.yml manifest:\n{text}"
+    );
+    assert!(
+        text.contains("retired") && text.contains("config.yml") && text.contains("profiles/"),
+        "install rejection did not explain the v0.4 source layout rename:\n{text}"
+    );
+    assert!(
+        !agent_dir.exists(),
+        "install mutated the target while rejecting the retired manifest"
+    );
+}
+
 #[test]
 fn list_and_install_without_source_require_explicit_source_before_mutation() {
     let temp = TestDir::new();
@@ -1934,7 +2004,10 @@ fn list_and_install_without_source_require_explicit_source_before_mutation() {
     let target_before = file_snapshot(&agent_dir);
     let state_before = file_snapshot(&temp.state_home());
 
-    for args in [&["list", "--json"][..], &["install", "-t", TOPOLOGY][..]] {
+    for args in [
+        &["list", "--json"][..],
+        &["install", "--profile", PROFILE][..],
+    ] {
         let mut command = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")));
         command.args(args);
         if args[0] == "install" {
@@ -1974,7 +2047,11 @@ fn dry_run_creates_no_target_or_state_files() {
     let agent_dir = temp.0.join("agent");
     assert!(!agent_dir.exists(), "test target unexpectedly exists");
 
-    let output = run_cli(&temp, &agent_dir, &["install", "-t", TOPOLOGY, "--dry-run"]);
+    let output = run_cli(
+        &temp,
+        &agent_dir,
+        &["install", "--profile", PROFILE, "--dry-run"],
+    );
     assert_success(&output);
     assert!(
         !agent_dir.exists(),
@@ -2001,7 +2078,7 @@ fn unowned_collision_refusal_does_not_partially_mutate_target() {
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -2038,8 +2115,12 @@ fn split_skills_root_is_recorded_and_used_for_removal() {
     let skills_dir = temp.0.join("shared-skills");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
 
-    let installed =
-        run_cli_with_skills(&temp, &agent_dir, &skills_dir, &["install", "-t", TOPOLOGY]);
+    let installed = run_cli_with_skills(
+        &temp,
+        &agent_dir,
+        &skills_dir,
+        &["install", "--profile", PROFILE],
+    );
     assert_success(&installed);
     let skill = skills_dir.join("marketing-charter/SKILL.md");
     assert!(
@@ -2059,7 +2140,7 @@ fn split_skills_root_is_recorded_and_used_for_removal() {
         "manifest did not record the split skills root"
     );
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&removed);
     assert!(
         !skill.exists(),
@@ -2081,7 +2162,7 @@ fn install_dry_run_accepts_legacy_config_file_existed_boolean() {
     let installed = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert_success(&installed);
 
@@ -2089,7 +2170,7 @@ fn install_dry_run_accepts_legacy_config_file_existed_boolean() {
     let ownership: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest).expect("ownership manifest is missing"))
             .expect("ownership manifest is not valid JSON");
-    assert_eq!(ownership["topology_version"], "1.0.0");
+    assert_eq!(ownership["profile_version"], "1.0.0");
     assert_eq!(
         ownership["config"]["prior"]["[\"task\", \"eager\"]"]["value"], "always",
         "fixture lacks valid prior config ownership"
@@ -2103,7 +2184,7 @@ fn install_dry_run_accepts_legacy_config_file_existed_boolean() {
         fs::read_to_string(&config).expect("failed to read installed config.yml");
     assert!(
         installed_config.contains("eager: always"),
-        "initial install did not merge the topology-owned key:\n{installed_config}"
+        "initial install did not merge the profile-owned key:\n{installed_config}"
     );
     let edited_config = installed_config.replacen("eager: always", "eager: locally-edited", 1);
     assert_ne!(
@@ -2116,7 +2197,7 @@ fn install_dry_run_accepts_legacy_config_file_existed_boolean() {
     // complete current file ownership inventory from the setup install.
     let legacy_manifest = serde_json::json!({
         "version": 1,
-        "topology": TOPOLOGY,
+        "topology": PROFILE,
         "topology_version": "2.0.1",
         "files": ownership["files"].clone(),
         "created_dirs": ownership["created_dirs"].clone(),
@@ -2147,7 +2228,13 @@ fn install_dry_run_accepts_legacy_config_file_existed_boolean() {
     let dry_run = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--dry-run", "--config-merge"],
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--dry-run",
+            "--config-merge",
+        ],
     );
     assert_success(&dry_run);
     assert_eq!(
@@ -2195,7 +2282,7 @@ fn remove_accepts_legacy_single_root_manifest() {
         format!(
             r#"{{
   "version": 1,
-  "topology": "{TOPOLOGY}",
+  "topology": "{PROFILE}",
   "topology_version": "1.0.0",
   "files": {{
     "RULES.md": "{EMPTY_SHA256}",
@@ -2212,7 +2299,7 @@ fn remove_accepts_legacy_single_root_manifest() {
     )
     .expect("failed to write legacy manifest");
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&removed);
     assert!(!skill.exists(), "legacy skill was not removed");
     assert!(!rules.exists(), "legacy rules file was not removed");
@@ -2239,10 +2326,10 @@ fn remove_preserves_edited_files_and_config_until_retry() {
         &agent_dir,
         &[
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--config-merge",
-            "--config-precedence=topology",
+            "--config-precedence=profile",
         ],
     );
     assert_success(&installed);
@@ -2263,7 +2350,7 @@ fn remove_preserves_edited_files_and_config_until_retry() {
     );
     fs::write(&config, &edited_config).expect("failed to edit installed config");
 
-    let first_remove = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let first_remove = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&first_remove);
     let report = output_text(&first_remove);
     assert!(report.contains("marketing.md"));
@@ -2291,7 +2378,7 @@ fn remove_preserves_edited_files_and_config_until_retry() {
         partially_removed_config.replace("eager: false", "eager: always"),
     )
     .expect("failed to restore installed config value");
-    let retry = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let retry = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&retry);
     assert!(
         !edited_file.exists(),
@@ -2329,7 +2416,7 @@ fn install_and_remove_help_expose_target_skills_and_dry_run_flags() {
 }
 
 #[test]
-fn install_rejects_an_identical_but_unowned_topology_file() {
+fn install_rejects_an_identical_but_unowned_profile_file() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     let config = agent_dir.join("config.yml");
@@ -2338,10 +2425,10 @@ fn install_rejects_an_identical_but_unowned_topology_file() {
     fs::write(&config, original_config).expect("failed to seed config.yml");
 
     let source = default_legacy_source(&temp)
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/agents/marketing.md");
-    let source_bytes = fs::read(source).expect("failed to read fixture topology source file");
+    let source_bytes = fs::read(source).expect("failed to read fixture profile source file");
     let collision = agent_dir.join("agents/marketing.md");
     fs::create_dir_all(collision.parent().expect("collision has no parent"))
         .expect("failed to create collision directory");
@@ -2350,7 +2437,7 @@ fn install_rejects_an_identical_but_unowned_topology_file() {
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -2380,11 +2467,11 @@ fn install_rejects_config_scalar_type_conflicts_without_mutation() {
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
-        "install accepted a scalar where the topology requires a map"
+        "install accepted a scalar where the profile requires a map"
     );
     let message = output_text(&output).to_lowercase();
     assert!(
@@ -2414,7 +2501,13 @@ fn split_install_dry_run_leaves_agent_skills_and_state_untouched() {
         &temp,
         &agent_dir,
         &skills_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge", "--dry-run"],
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--config-merge",
+            "--dry-run",
+        ],
     );
     assert_success(&output);
     assert_eq!(fs::read(&config).unwrap().as_slice(), original_config);
@@ -2441,7 +2534,7 @@ fn split_skill_collision_does_not_partially_mutate_agent_or_config() {
         &temp,
         &agent_dir,
         &skills_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -2478,7 +2571,7 @@ fn split_install_rejects_a_symlinked_skills_root_without_writing_outside() {
         &temp,
         &agent_dir,
         &skills_link,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -2507,13 +2600,18 @@ fn remove_refuses_a_different_split_skills_root_without_deleting_files() {
         &temp,
         &agent_dir,
         &recorded_root,
-        &["install", "-t", TOPOLOGY],
+        &["install", "--profile", PROFILE],
     );
     assert_success(&installed);
     let skill = recorded_root.join("marketing-charter/SKILL.md");
     let agent_file = agent_dir.join("agents/marketing.md");
 
-    let output = run_cli_with_skills(&temp, &agent_dir, &other_root, &["remove", "-t", TOPOLOGY]);
+    let output = run_cli_with_skills(
+        &temp,
+        &agent_dir,
+        &other_root,
+        &["remove", "--profile", PROFILE],
+    );
     assert!(
         !output.status.success(),
         "remove accepted a skills root different from the recorded root"
@@ -2533,21 +2631,25 @@ fn remove_preserves_an_edited_split_skill_until_retry() {
     let agent_dir = temp.0.join("agent");
     let skills_dir = temp.0.join("shared-skills");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let installed =
-        run_cli_with_skills(&temp, &agent_dir, &skills_dir, &["install", "-t", TOPOLOGY]);
+    let installed = run_cli_with_skills(
+        &temp,
+        &agent_dir,
+        &skills_dir,
+        &["install", "--profile", PROFILE],
+    );
     assert_success(&installed);
     let skill = skills_dir.join("marketing-charter/SKILL.md");
     let edit = b"user's skill edit\n";
     fs::write(&skill, edit).expect("failed to edit split skill");
 
-    let first_remove = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let first_remove = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&first_remove);
     assert!(output_text(&first_remove).contains("marketing-charter"));
     assert_eq!(fs::read(&skill).unwrap().as_slice(), edit);
     assert!(manifest_path(&temp, &agent_dir).is_file());
 
     fs::remove_file(&skill).expect("failed to resolve edit by removing the split skill");
-    let retry = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let retry = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&retry);
     assert!(
         !skill.exists(),
@@ -2566,7 +2668,7 @@ fn remove_dry_run_preserves_files_and_normal_remove_restores_config() {
     let installed = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert_success(&installed);
     let owned_file = agent_dir.join("agents/marketing.md");
@@ -2578,14 +2680,18 @@ fn remove_dry_run_preserves_files_and_normal_remove_restores_config() {
     let manifest = manifest_path(&temp, &agent_dir);
     let manifest_before_remove = fs::read(&manifest).expect("ownership manifest is missing");
 
-    let dry_run = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY, "--dry-run"]);
+    let dry_run = run_cli(
+        &temp,
+        &agent_dir,
+        &["remove", "--profile", PROFILE, "--dry-run"],
+    );
     assert_success(&dry_run);
     assert_eq!(fs::read(&config).unwrap(), config_before_remove);
     assert_eq!(fs::read(&owned_file).unwrap(), owned_bytes);
     assert_eq!(fs::read(&user_file).unwrap().as_slice(), user_bytes);
     assert_eq!(fs::read(&manifest).unwrap(), manifest_before_remove);
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&removed);
     let restored = fs::read_to_string(&config).expect("remove deleted config.yml");
     assert!(
@@ -2611,10 +2717,10 @@ fn remove_preserves_a_deleted_installed_config_key_until_retry() {
         &agent_dir,
         &[
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--config-merge",
-            "--config-precedence=topology",
+            "--config-precedence=profile",
         ],
     );
     assert_success(&installed);
@@ -2628,7 +2734,7 @@ fn remove_preserves_a_deleted_installed_config_key_until_retry() {
         + "\n";
     fs::write(&config, deleted_config).expect("failed to delete installed config key");
 
-    let first_remove = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let first_remove = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&first_remove);
     assert!(
         !fs::read_to_string(&config)
@@ -2646,7 +2752,7 @@ fn remove_preserves_a_deleted_installed_config_key_until_retry() {
     // Recreate the installed leaf as valid YAML, as an editor would before retry.
     fs::write(&config, "task:\n  maxConcurrency: 4\n")
         .expect("failed to restore installed config key");
-    let retry = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let retry = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&retry);
     assert!(
         fs::read_to_string(config)
@@ -2674,7 +2780,7 @@ fn install_refuses_a_symlinked_target_directory_without_writing_outside() {
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
@@ -2700,15 +2806,15 @@ fn install_reports_symlink_preflight_refusal_before_registry_lock() {
     fs::create_dir(&outside).expect("failed to create external agent directory");
     let linked_agents = agent_dir.join("agents");
     symlink(&outside, &linked_agents).expect("failed to link agent target outside");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
-        &[("agents/managed.md", b"topology-owned content\n")],
+        &[("agents/managed.md", b"profile-owned content\n")],
     );
 
     // Hold the public registry lock path. A preflight refusal must be
     // reported without waiting for or replacing this lock.
-    let lock = temp.state_home().join("omp-topology/.registry.lock");
+    let lock = temp.state_home().join("omp-profile/.registry.lock");
     fs::create_dir_all(lock.parent().expect("registry lock has no parent"))
         .expect("failed to create registry lock directory");
     let lock_contents = b"held by test\n";
@@ -2744,10 +2850,7 @@ fn install_reports_symlink_preflight_refusal_before_registry_lock() {
         lock_contents
     );
     assert!(
-        !temp
-            .state_home()
-            .join("omp-topology/registry.json")
-            .exists(),
+        !temp.state_home().join("omp-profile/registry.json").exists(),
         "preflight refusal wrote a registry document"
     );
     assert!(
@@ -2757,7 +2860,7 @@ fn install_reports_symlink_preflight_refusal_before_registry_lock() {
 }
 
 #[test]
-fn install_rejects_a_manifest_owned_by_another_topology_without_mutation() {
+fn install_rejects_a_manifest_owned_by_another_profile_without_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
@@ -2766,7 +2869,7 @@ fn install_rejects_a_manifest_owned_by_another_topology_without_mutation() {
     let installed = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert_success(&installed);
     let original_config = fs::read(&config).expect("installed config is missing");
@@ -2782,25 +2885,25 @@ fn install_rejects_a_manifest_owned_by_another_topology_without_mutation() {
     let manifest = manifest_path(&temp, &agent_dir);
     let old_manifest = fs::read_to_string(&manifest).expect("ownership manifest is missing");
     let altered_manifest = old_manifest.replace(
-        &format!("\"topology\": \"{TOPOLOGY}\""),
-        "\"topology\": \"another-topology\"",
+        &format!("\"profile\": \"{PROFILE}\""),
+        "\"profile\": \"another-profile\"",
     );
     assert_ne!(
         altered_manifest, old_manifest,
-        "failed to change manifest topology"
+        "failed to change manifest profile"
     );
-    fs::write(&manifest, altered_manifest).expect("failed to alter manifest topology");
+    fs::write(&manifest, altered_manifest).expect("failed to alter manifest profile");
 
     let output = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert!(
         !output.status.success(),
-        "install accepted a manifest for another topology"
+        "install accepted a manifest for another profile"
     );
-    assert!(output_text(&output).contains("another-topology"));
+    assert!(output_text(&output).contains("another-profile"));
     assert_eq!(fs::read(&config).unwrap(), original_config);
     let files_after: Vec<_> = files_under(&agent_dir)
         .into_iter()
@@ -2815,23 +2918,23 @@ fn install_rejects_a_manifest_owned_by_another_topology_without_mutation() {
     assert!(
         fs::read_to_string(manifest)
             .unwrap()
-            .contains("another-topology")
+            .contains("another-profile")
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery() {
+fn cli_guidance_overlapping_profile_refusal_preserves_state_and_guides_recovery() {
     let temp = TestDir::new();
     let default_agent_dir = temp.0.join("default-agent");
     let profile_agent_dir = temp.0.join("unused-profile-agent");
     let profile_name = "digital-product-studio-plus";
-    let source_a = local_named_topology_source(
+    let source_a = local_named_profile_source(
         &temp,
         "source-a",
-        TOPOLOGY,
+        PROFILE,
         "fixture_a: A\n",
-        &[("a.txt", b"topology A")],
+        &[("a.txt", b"profile A")],
     );
     let source_a = source_a.to_str().expect("source path is not UTF-8");
     let installed = run_cli_with_fake_omp(
@@ -2841,8 +2944,8 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source_a,
             "--install-id",
@@ -2852,7 +2955,7 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
     assert_success(&installed);
 
     let manifest = manifest_path(&temp, &default_agent_dir);
-    let registry = temp.state_home().join("omp-topology/registry.json");
+    let registry = temp.state_home().join("omp-profile/registry.json");
     let registry_value: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry).expect("registry is missing"))
             .expect("registry is not valid JSON");
@@ -2865,19 +2968,19 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
         "the existing alias does not own the default target"
     );
     let target_before = file_snapshot(&default_agent_dir);
-    let state_root = temp.state_home().join("omp-topology");
+    let state_root = temp.state_home().join("omp-profile");
     let state_before = file_snapshot(&state_root);
     let config_path = default_agent_dir.join("config.yml");
     let config_before = fs::read(&config_path).expect("installed config is missing");
     let manifest_before = fs::read(&manifest).expect("ownership manifest is missing");
     let registry_before = fs::read(&registry).expect("registry is missing");
 
-    let source_b = local_named_topology_source(
+    let source_b = local_named_profile_source(
         &temp,
         "source-b",
         "digital-product-studio-plus",
         "fixture_b: B\n",
-        &[("a.txt", b"topology B")],
+        &[("a.txt", b"profile B")],
     );
     let source_b = source_b.to_str().expect("source path is not UTF-8");
     let refused = run_cli_with_fake_omp(
@@ -2887,7 +2990,7 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
+            "--profile",
             "digital-product-studio-plus",
             "--source",
             source_b,
@@ -2898,7 +3001,7 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
     assert_eq!(
         refused.status.code(),
         Some(1),
-        "install did not refuse the different topology:\n{}",
+        "install did not refuse the different profile:\n{}",
         output_text(&refused)
     );
     let diagnostics = output_text(&refused);
@@ -2908,23 +3011,23 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
             diagnostics.contains(&default_agent_dir.display().to_string()),
         ),
         (
-            "existing and requested topology names",
-            diagnostics.contains(TOPOLOGY) && diagnostics.contains("digital-product-studio-plus"),
+            "existing and requested profile names",
+            diagnostics.contains(PROFILE) && diagnostics.contains("digital-product-studio-plus"),
         ),
         (
             "separate-profile hint",
-            diagnostics.contains("--profile digital-product-studio-plus"),
+            diagnostics.contains("--target-profile digital-product-studio-plus"),
         ),
         (
             "exact existing-install-ID update command",
             diagnostics.contains("omp-profile update --install-id omp-dps"),
         ),
         (
-            "update keeps the existing topology",
+            "update keeps the existing profile",
             diagnostics.contains("keeps 'digital-product-studio'"),
         ),
         (
-            "update does not install the requested topology",
+            "update does not install the requested profile",
             diagnostics.contains("does not install 'digital-product-studio-plus'"),
         ),
     ]
@@ -2933,12 +3036,12 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
     .collect::<Vec<_>>();
     let diagnostics_lower = diagnostics.to_lowercase();
     for incorrect_claim in [
-        "to point the existing install at the requested topology",
-        "to switch the existing install to the requested topology",
+        "to point the existing install at the requested profile",
+        "to switch the existing install to the requested profile",
     ] {
         assert!(
             !diagnostics_lower.contains(incorrect_claim),
-            "recovery guidance falsely claims update changes the installed topology:\n{diagnostics}"
+            "recovery guidance falsely claims update changes the installed profile:\n{diagnostics}"
         );
     }
 
@@ -2955,17 +3058,17 @@ fn cli_guidance_overlapping_topology_refusal_preserves_state_and_guides_recovery
 
 #[cfg(unix)]
 #[test]
-fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
+fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_profile_guidance() {
     let temp = TestDir::new();
     let default_agent_dir = temp.0.join("default-agent");
     let profile_agent_dir = temp.0.join("unused-profile-agent");
     let profile_name = "digital-product-studio-plus";
-    let owner_source = local_named_topology_source(
+    let owner_source = local_named_profile_source(
         &temp,
         "owner-source",
-        TOPOLOGY,
+        PROFILE,
         "fixture_owner: owner\n",
-        &[("owner.txt", b"existing topology")],
+        &[("owner.txt", b"existing profile")],
     );
     let owner_source = owner_source
         .to_str()
@@ -2977,8 +3080,8 @@ fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             owner_source,
             "--install-id",
@@ -2987,12 +3090,12 @@ fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
     );
     assert_success(&installed);
 
-    let requested_source = local_named_topology_source(
+    let requested_source = local_named_profile_source(
         &temp,
         "requested-source",
         "digital-product-studio-plus",
         "fixture_requested: requested\n",
-        &[("requested.txt", b"requested topology")],
+        &[("requested.txt", b"requested profile")],
     );
     let requested_source = requested_source
         .to_str()
@@ -3003,7 +3106,7 @@ fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
     symlink(&outside_skills, &skills_link).expect("failed to create skills-root symlink");
 
     let target_before = file_snapshot(&default_agent_dir);
-    let state_root = temp.state_home().join("omp-topology");
+    let state_root = temp.state_home().join("omp-profile");
     let state_before = file_snapshot(&state_root);
     let refused = run_cli_with_fake_omp(
         &temp,
@@ -3012,7 +3115,7 @@ fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
+            "--profile",
             "digital-product-studio-plus",
             "--source",
             requested_source,
@@ -3035,7 +3138,7 @@ fn cli_guidance_symlinked_skills_dir_refusal_has_no_cross_topology_guidance() {
     );
     assert!(
         !diagnostics.contains("guidance:"),
-        "unrelated skills-directory refusal received cross-topology guidance:\n{diagnostics}"
+        "unrelated skills-directory refusal received cross-profile guidance:\n{diagnostics}"
     );
     assert!(
         !diagnostics.contains("omp-profile update --install-id"),
@@ -3052,12 +3155,12 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
     let default_agent_dir = temp.0.join("default-agent");
     let profile_agent_dir = temp.0.join("unused-profile-agent");
     let profile_name = "digital-product-studio-plus";
-    let first_source = local_named_topology_source(
+    let first_source = local_named_profile_source(
         &temp,
         "first-source",
-        "alpha-topology",
+        "alpha-profile",
         "fixture_alpha: alpha\n",
-        &[("alpha.txt", b"alpha topology")],
+        &[("alpha.txt", b"alpha profile")],
     );
     let first_source = first_source
         .to_str()
@@ -3069,8 +3172,8 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            "alpha-topology",
+            "--profile",
+            "alpha-profile",
             "--source",
             first_source,
             "--install-id",
@@ -3079,12 +3182,12 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
     );
     assert_success(&first_install);
 
-    let file_owner_source = local_named_topology_source(
+    let file_owner_source = local_named_profile_source(
         &temp,
         "file-owner-source",
-        "beta-topology",
+        "beta-profile",
         "fixture_beta: beta\n",
-        &[("owned-collision.txt", b"beta topology")],
+        &[("owned-collision.txt", b"beta profile")],
     );
     let file_owner_source = file_owner_source
         .to_str()
@@ -3096,8 +3199,8 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            "beta-topology",
+            "--profile",
+            "beta-profile",
             "--source",
             file_owner_source,
             "--install-id",
@@ -3106,18 +3209,18 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
     );
     assert_success(&file_owner_install);
 
-    let third_source = local_named_topology_source(
+    let third_source = local_named_profile_source(
         &temp,
         "third-source",
-        "gamma-topology",
+        "gamma-profile",
         "fixture_gamma: gamma\n",
-        &[("owned-collision.txt", b"gamma topology")],
+        &[("owned-collision.txt", b"gamma profile")],
     );
     let third_source = third_source
         .to_str()
         .expect("third source path is not UTF-8");
     let target_before = file_snapshot(&default_agent_dir);
-    let state_root = temp.state_home().join("omp-topology");
+    let state_root = temp.state_home().join("omp-profile");
     let state_before = file_snapshot(&state_root);
     let refused = run_cli_with_fake_omp(
         &temp,
@@ -3126,8 +3229,8 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            "gamma-topology",
+            "--profile",
+            "gamma-profile",
             "--source",
             third_source,
             "--install-id",
@@ -3164,12 +3267,12 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
     let default_agent_dir = temp.0.join("default-agent");
     let profile_agent_dir = temp.0.join("unused-profile-agent");
     let profile_name = "digital-product-studio-plus";
-    let source_a = local_named_topology_source(
+    let source_a = local_named_profile_source(
         &temp,
         "source-a",
-        TOPOLOGY,
+        PROFILE,
         "fixture_a: A\n",
-        &[("a.txt", b"topology A")],
+        &[("a.txt", b"profile A")],
     );
     let source_a = source_a.to_str().expect("source path is not UTF-8");
     let installed_a = run_cli_with_fake_omp(
@@ -3179,8 +3282,8 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source_a,
             "--install-id",
@@ -3189,12 +3292,12 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
     );
     assert_success(&installed_a);
 
-    let source_b = local_named_topology_source(
+    let source_b = local_named_profile_source(
         &temp,
         "source-b",
         "digital-product-studio-plus",
         "fixture_b: B\n",
-        &[("b.txt", b"topology B")],
+        &[("b.txt", b"profile B")],
     );
     let source_b = source_b.to_str().expect("source path is not UTF-8");
     let installed_b = run_cli_with_fake_omp(
@@ -3204,7 +3307,7 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
+            "--profile",
             "digital-product-studio-plus",
             "--source",
             source_b,
@@ -3215,14 +3318,14 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
     assert_success(&installed_b);
     assert_eq!(
         fs::read(default_agent_dir.join("a.txt")).unwrap(),
-        b"topology A"
+        b"profile A"
     );
     assert_eq!(
         fs::read(default_agent_dir.join("b.txt")).unwrap(),
-        b"topology B"
+        b"profile B"
     );
 
-    let registry = temp.state_home().join("omp-topology/registry.json");
+    let registry = temp.state_home().join("omp-profile/registry.json");
     let registry_value: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry).expect("registry is missing"))
             .expect("registry is not valid JSON");
@@ -3230,12 +3333,12 @@ fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
         .expect("default target is missing")
         .display()
         .to_string();
-    for (alias, topology) in [
-        ("omp-dps", TOPOLOGY),
+    for (alias, profile) in [
+        ("omp-dps", PROFILE),
         ("omp-dps-plus", "digital-product-studio-plus"),
     ] {
         assert_eq!(registry_value["aliases"][alias]["agent_dir"], target);
-        assert_eq!(registry_value["aliases"][alias]["topology"], topology);
+        assert_eq!(registry_value["aliases"][alias]["profile"], profile);
     }
 }
 
@@ -3247,12 +3350,12 @@ fn cli_guidance_named_profile_dry_run_preserves_default_state() {
     let profile_name = "digital-product-studio-plus";
     let profile_root = temp.0.join("home/.omp/profiles").join(profile_name);
     let profile_agent_dir = profile_root.join("agent");
-    let source_a = local_named_topology_source(
+    let source_a = local_named_profile_source(
         &temp,
         "source-a",
-        TOPOLOGY,
+        PROFILE,
         "fixture_a: A\n",
-        &[("a.txt", b"topology A")],
+        &[("a.txt", b"profile A")],
     );
     let source_a = source_a.to_str().expect("source path is not UTF-8");
     let installed = run_cli_with_fake_omp(
@@ -3262,8 +3365,8 @@ fn cli_guidance_named_profile_dry_run_preserves_default_state() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source_a,
             "--install-id",
@@ -3273,19 +3376,19 @@ fn cli_guidance_named_profile_dry_run_preserves_default_state() {
     assert_success(&installed);
 
     let manifest = manifest_path(&temp, &default_agent_dir);
-    let registry = temp.state_home().join("omp-topology/registry.json");
-    let state_root = temp.state_home().join("omp-topology");
+    let registry = temp.state_home().join("omp-profile/registry.json");
+    let state_root = temp.state_home().join("omp-profile");
     let target_before = file_snapshot(&default_agent_dir);
     let state_before = file_snapshot(&state_root);
     let manifest_before = fs::read(&manifest).expect("ownership manifest is missing");
     let registry_before = fs::read(&registry).expect("registry is missing");
 
-    let source_b = local_named_topology_source(
+    let source_b = local_named_profile_source(
         &temp,
         "source-b",
         "digital-product-studio-plus",
         "fixture_b: B\n",
-        &[("b.txt", b"topology B")],
+        &[("b.txt", b"profile B")],
     );
     let source_b = source_b.to_str().expect("source path is not UTF-8");
     let planned = run_cli_with_fake_omp(
@@ -3295,11 +3398,11 @@ fn cli_guidance_named_profile_dry_run_preserves_default_state() {
         &profile_agent_dir,
         &[
             "install",
-            "--topology",
+            "--profile",
             "digital-product-studio-plus",
             "--source",
             source_b,
-            "--profile",
+            "--target-profile",
             profile_name,
             "--install-id",
             "omp-dps-plus",
@@ -3342,17 +3445,17 @@ fn cli_guidance_status_distinguishes_manifest_from_registry_install_id() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    let source = local_named_topology_source(
+    let source = local_named_profile_source(
         &temp,
         "source",
-        TOPOLOGY,
+        PROFILE,
         "fixture: true\n",
         &[("payload.txt", b"installed")],
     );
     let installed = install_from_source(&temp, &profile_agent_dir, &source, &[]);
     assert_success(&installed);
 
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("registry is missing"))
             .expect("registry is not valid JSON");
@@ -3370,7 +3473,7 @@ fn cli_guidance_status_distinguishes_manifest_from_registry_install_id() {
     .expect("failed to remove the test install ID registration");
     assert!(
         manifest_path(&temp, &profile_agent_dir).is_file(),
-        "test setup lost the existing topology manifest"
+        "test setup lost the existing profile manifest"
     );
     assert!(
         registry["aliases"]
@@ -3384,13 +3487,13 @@ fn cli_guidance_status_distinguishes_manifest_from_registry_install_id() {
         &temp.0.join("unused-default-agent"),
         profile_name,
         &profile_agent_dir,
-        &["status", "--profile", profile_name],
+        &["status", "--target-profile", profile_name],
     );
     assert_success(&output);
     let status = output_text(&output);
     assert!(
-        status.contains("topology manifest: digital-product-studio"),
-        "status did not identify the topology manifest:\n{status}"
+        status.contains("manifest profile: digital-product-studio"),
+        "status did not identify the profile manifest:\n{status}"
     );
     assert!(
         status.contains("registry install ID: none"),
@@ -3434,7 +3537,7 @@ fn default_target_comes_from_omp_config_path() {
 
     let source = default_legacy_source(&temp);
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
-        .args(["install", "-t", TOPOLOGY, "--source"])
+        .args(["install", "--profile", PROFILE, "--source"])
         .arg(source)
         .env("PATH", path)
         .env("OMP_TEST_AGENT_DIR", &active_dir)
@@ -3486,11 +3589,11 @@ fn install_and_remove_snapshots_are_timestamped_and_private() {
     let installed = run_cli(
         &temp,
         &agent_dir,
-        &["install", "-t", TOPOLOGY, "--config-merge"],
+        &["install", "--profile", PROFILE, "--config-merge"],
     );
     assert_success(&installed);
 
-    let state_root = temp.state_home().join("omp-topology");
+    let state_root = temp.state_home().join("omp-profile");
     let install_backup = files_under(&state_root)
         .into_iter()
         .find(|path| fs::read(path).is_ok_and(|bytes| bytes.as_slice() == original_config))
@@ -3505,7 +3608,7 @@ fn install_and_remove_snapshots_are_timestamped_and_private() {
     let agent_file = agent_dir.join("agents/marketing.md");
     let agent_bytes = fs::read(&agent_file).expect("installed agent file is missing");
 
-    let removed = run_cli(&temp, &agent_dir, &["remove", "-t", TOPOLOGY]);
+    let removed = run_cli(&temp, &agent_dir, &["remove", "--profile", PROFILE]);
     assert_success(&removed);
     let remove_snapshot_files = files_under(&state_root);
     assert!(
@@ -3547,8 +3650,8 @@ fn config_yaml_default_install_preserves_existing_config_and_publishes_candidate
     let config = agent_dir.join("config.yml");
     let original = b"# keep this local comment\nlocal:\n  value: unchanged\n";
     fs::write(&config, original).expect("failed to seed config.yml");
-    let topology_config = "topology:\n  value: candidate\n";
-    let source = local_topology_source(&temp, topology_config, &[]);
+    let profile_config = "profile:\n  value: candidate\n";
+    let source = local_profile_source(&temp, profile_config, &[]);
 
     let installed = install_from_source(&temp, &agent_dir, &source, &[]);
     assert_success(&installed);
@@ -3560,8 +3663,8 @@ fn config_yaml_default_install_preserves_existing_config_and_publishes_candidate
     );
     assert_eq!(
         fs::read(agent_dir.join("config.yml.new")).expect("config candidate was not published"),
-        topology_config.as_bytes(),
-        "candidate does not contain the topology config"
+        profile_config.as_bytes(),
+        "candidate does not contain the profile config"
     );
 }
 #[test]
@@ -3569,7 +3672,7 @@ fn update_with_version_refreshes_an_existing_recorded_alias() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"v1")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"v1")]);
     let alias = "semver-existing";
 
     let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", alias]);
@@ -3585,9 +3688,9 @@ fn update_with_version_refreshes_an_existing_recorded_alias() {
     let initial_manifest_bytes = fs::read(&manifest_path).expect("initial manifest is missing");
     let initial_manifest: serde_json::Value = serde_json::from_slice(&initial_manifest_bytes)
         .expect("initial manifest is not valid JSON");
-    assert_eq!(initial_manifest["topology_version"], "1.0.0");
+    assert_eq!(initial_manifest["profile_version"], "1.0.0");
 
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let initial_registry_bytes = fs::read(&registry_path).expect("registry is missing");
     let initial_registry: serde_json::Value =
         serde_json::from_slice(&initial_registry_bytes).expect("registry is not valid JSON");
@@ -3601,15 +3704,15 @@ fn update_with_version_refreshes_an_existing_recorded_alias() {
         .expect("registry alias has no target")
         .to_owned();
     let initial_target_snapshot = file_snapshot(&agent_dir);
-    let topology_dir = source.join("topologies").join(TOPOLOGY);
+    let profile_dir = source.join("profiles").join(PROFILE);
     fs::write(
-        topology_dir.join("topology.yml"),
+        profile_dir.join("config.yml"),
         format!(
-            "name: {TOPOLOGY}\nversion: 1.0.1\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.0.1\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to bump fixture topology version");
-    fs::write(topology_dir.join("agent/payload.txt"), b"v2")
+    .expect("failed to bump fixture profile version");
+    fs::write(profile_dir.join("agent/payload.txt"), b"v2")
         .expect("failed to update fixture payload");
     let dry_run = run_cli_without_agent_dir(
         &temp,
@@ -3658,7 +3761,7 @@ fn update_with_version_refreshes_an_existing_recorded_alias() {
     let updated_manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest_path).expect("updated manifest is missing"))
             .expect("updated manifest is not valid JSON");
-    assert_eq!(updated_manifest["topology_version"], "1.0.1");
+    assert_eq!(updated_manifest["profile_version"], "1.0.1");
 
     let updated_registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("updated registry is missing"))
@@ -3678,16 +3781,16 @@ fn update_rejects_downgrade_without_explicit_version() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"NEW")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"NEW")]);
     let alias = "semver-downgrade";
-    let topology_dir = source.join("topologies").join(TOPOLOGY);
+    let profile_dir = source.join("profiles").join(PROFILE);
     fs::write(
-        topology_dir.join("topology.yml"),
+        profile_dir.join("config.yml"),
         format!(
-            "name: {TOPOLOGY}\nversion: 1.1.0\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.1.0\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to set fixture topology version to 1.1.0");
+    .expect("failed to set fixture profile version to 1.1.0");
 
     let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", alias]);
     assert_success(&installed);
@@ -3701,9 +3804,9 @@ fn update_rejects_downgrade_without_explicit_version() {
     let initial_manifest = fs::read(&manifest_path).expect("initial manifest is missing");
     let initial_manifest_value: serde_json::Value =
         serde_json::from_slice(&initial_manifest).expect("initial manifest is not valid JSON");
-    assert_eq!(initial_manifest_value["topology_version"], "1.1.0");
+    assert_eq!(initial_manifest_value["profile_version"], "1.1.0");
 
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let initial_registry = fs::read(&registry_path).expect("registry is missing");
     let initial_registry_value: serde_json::Value =
         serde_json::from_slice(&initial_registry).expect("registry is not valid JSON");
@@ -3714,17 +3817,17 @@ fn update_rejects_downgrade_without_explicit_version() {
     let initial_target_snapshot = file_snapshot(&agent_dir);
 
     fs::write(
-        topology_dir.join("topology.yml"),
+        profile_dir.join("config.yml"),
         format!(
-            "name: {TOPOLOGY}\nversion: 1.0.0\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.0.0\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to downgrade fixture topology version to 1.0.0");
+    .expect("failed to downgrade fixture profile version to 1.0.0");
     assert_eq!(
-        fs::read(topology_dir.join("agent/payload.txt"))
+        fs::read(profile_dir.join("agent/payload.txt"))
             .expect("source payload is missing after metadata change"),
         b"NEW",
-        "downgrade fixture changed the payload instead of only topology metadata"
+        "downgrade fixture changed the payload instead of only profile metadata"
     );
     let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", alias]);
     let message = output_text(&updated);
@@ -3767,7 +3870,7 @@ fn update_without_version_refreshes_metadata_only_local_source() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", b"unchanged payload")],
@@ -3780,7 +3883,7 @@ fn update_without_version_refreshes_metadata_only_local_source() {
     let payload = agent_dir.join("payload.txt");
     let payload_before = fs::read(&payload).expect("installed payload is missing");
     let manifest_path = manifest_path(&temp, &agent_dir);
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let initial_registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("registry is missing"))
             .expect("registry is not valid JSON");
@@ -3789,17 +3892,14 @@ fn update_without_version_refreshes_metadata_only_local_source() {
         .expect("registry alias has no target")
         .to_owned();
 
-    let topology_file = source
-        .join("topologies")
-        .join(TOPOLOGY)
-        .join("topology.yml");
+    let profile_file = source.join("profiles").join(PROFILE).join("config.yml");
     fs::write(
-        &topology_file,
+        &profile_file,
         format!(
-            "name: {TOPOLOGY}\nversion: 1.0.1\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.0.1\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to change only local topology metadata");
+    .expect("failed to change only local profile metadata");
 
     let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", alias]);
     assert_success(&updated);
@@ -3808,8 +3908,8 @@ fn update_without_version_refreshes_metadata_only_local_source() {
         serde_json::from_slice(&fs::read(&manifest_path).expect("updated manifest is missing"))
             .expect("updated manifest is not valid JSON");
     assert_eq!(
-        updated_manifest["topology_version"], "1.0.1",
-        "metadata-only update did not refresh the installed topology version"
+        updated_manifest["profile_version"], "1.0.1",
+        "metadata-only update did not refresh the installed profile version"
     );
     assert_eq!(
         fs::read(&payload).expect("installed payload is missing"),
@@ -3830,7 +3930,7 @@ fn update_rejects_invalid_declared_version_without_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", b"unchanged payload")],
@@ -3843,19 +3943,16 @@ fn update_rejects_invalid_declared_version_without_mutation() {
     let target_before = file_snapshot(&agent_dir);
     let manifest_path = manifest_path(&temp, &agent_dir);
     let manifest_before = fs::read(&manifest_path).expect("manifest is missing");
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("registry is missing");
-    let topology_file = source
-        .join("topologies")
-        .join(TOPOLOGY)
-        .join("topology.yml");
+    let profile_file = source.join("profiles").join(PROFILE).join("config.yml");
     fs::write(
-        &topology_file,
+        &profile_file,
         format!(
-            "name: {TOPOLOGY}\nversion: 1.2\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.2\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to set invalid local topology version");
+    .expect("failed to set invalid local profile version");
 
     let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", alias]);
     let message = output_text(&updated);
@@ -3887,7 +3984,7 @@ fn update_with_mismatched_version_fails_before_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", b"source payload")],
@@ -3900,7 +3997,7 @@ fn update_with_mismatched_version_fails_before_mutation() {
     let target_before = file_snapshot(&agent_dir);
     let manifest_path = manifest_path(&temp, &agent_dir);
     let manifest_before = fs::read(&manifest_path).expect("manifest is missing");
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("registry is missing");
 
     let updated = run_cli_without_agent_dir(
@@ -3934,7 +4031,7 @@ fn update_rejects_invalid_declared_source_without_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", b"original payload")],
@@ -3947,21 +4044,21 @@ fn update_rejects_invalid_declared_source_without_mutation() {
     let target_before = file_snapshot(&agent_dir);
     let manifest_path = manifest_path(&temp, &agent_dir);
     let manifest_before = fs::read(&manifest_path).expect("manifest is missing");
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("registry is missing");
-    let topology_dir = source.join("topologies").join(TOPOLOGY);
+    let profile_dir = source.join("profiles").join(PROFILE);
     fs::write(
-        topology_dir.join("topology.yml"),
+        profile_dir.join("config.yml"),
         format!(
-            "name: {TOPOLOGY}\nversion: 1.2\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.2\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to set invalid local topology version");
+    .expect("failed to set invalid local profile version");
     fs::write(
-        topology_dir.join("agent/payload.txt"),
+        profile_dir.join("agent/payload.txt"),
         b"changed source payload",
     )
-    .expect("failed to change local topology payload");
+    .expect("failed to change local profile payload");
 
     let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", alias]);
     let message = output_text(&updated);
@@ -3993,7 +4090,7 @@ fn update_rejects_invalid_installed_version_without_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", b"original payload")],
@@ -4007,27 +4104,27 @@ fn update_rejects_invalid_installed_version_without_mutation() {
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest_path).expect("manifest is missing"))
             .expect("manifest is not valid JSON");
-    manifest["topology_version"] = serde_json::json!("1.2");
+    manifest["profile_version"] = serde_json::json!("1.2");
     fs::write(
         &manifest_path,
         serde_json::to_vec(&manifest).expect("failed to encode malformed installed version"),
     )
     .expect("failed to set malformed installed version");
     let manifest_before = fs::read(&manifest_path).expect("manifest is missing");
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("registry is missing");
     let target_before = file_snapshot(&agent_dir);
 
-    let topology_dir = source.join("topologies").join(TOPOLOGY);
+    let profile_dir = source.join("profiles").join(PROFILE);
     fs::write(
-        topology_dir.join("topology.yml"),
+        profile_dir.join("config.yml"),
         format!(
-            "name: {TOPOLOGY}\nversion: 1.1.0\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: 1.1.0\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
     .expect("failed to set source upgrade version");
     fs::write(
-        topology_dir.join("agent/payload.txt"),
+        profile_dir.join("agent/payload.txt"),
         b"upgraded source payload",
     )
     .expect("failed to change source upgrade payload");
@@ -4036,7 +4133,7 @@ fn update_rejects_invalid_installed_version_without_mutation() {
     let message = output_text(&updated);
     assert!(
         !updated.status.success(),
-        "update unexpectedly accepted malformed installed topology version 1.2:\n{message}"
+        "update unexpectedly accepted malformed installed profile version 1.2:\n{message}"
     );
     let diagnostic = message.to_ascii_lowercase();
     assert!(
@@ -4057,24 +4154,21 @@ fn update_rejects_invalid_installed_version_without_mutation() {
         "invalid installed version changed the alias registry"
     );
 }
-fn local_topology_source_with_version(
+fn local_profile_source_with_version(
     temp: &TestDir,
     config: &str,
     files: &[(&str, &[u8])],
     version: &str,
 ) -> PathBuf {
-    let source = local_topology_source(temp, config, files);
-    let topology_file = source
-        .join("topologies")
-        .join(TOPOLOGY)
-        .join("topology.yml");
+    let source = local_profile_source(temp, config, files);
+    let profile_file = source.join("profiles").join(PROFILE).join("config.yml");
     fs::write(
-        topology_file,
+        profile_file,
         format!(
-            "name: {TOPOLOGY}\nversion: {version}\ndescription: installer fixture\ninstallable: true\n"
+            "name: {PROFILE}\nversion: {version}\ndescription: installer fixture\ninstallable: true\n"
         ),
     )
-    .expect("failed to set local topology version");
+    .expect("failed to set local profile version");
     source
 }
 
@@ -4083,8 +4177,8 @@ fn install_with_matching_version_writes_payload_and_manifest_version() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let payload = b"versioned topology payload";
-    let source = local_topology_source_with_version(
+    let payload = b"versioned profile payload";
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
         &[("payload.txt", payload)],
@@ -4102,7 +4196,7 @@ fn install_with_matching_version_writes_payload_and_manifest_version() {
         &fs::read(manifest_path(&temp, &agent_dir)).expect("manifest is missing"),
     )
     .expect("manifest is not valid JSON");
-    assert_eq!(manifest["topology_version"], "1.2.3");
+    assert_eq!(manifest["profile_version"], "1.2.3");
 }
 
 #[test]
@@ -4112,26 +4206,26 @@ fn install_with_mismatched_version_fails_before_mutation() {
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     let existing = agent_dir.join("existing.txt");
     fs::write(&existing, b"pre-existing target file").expect("failed to seed target file");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
-        &[("payload.txt", b"source topology payload")],
+        &[("payload.txt", b"source profile payload")],
         "1.2.3",
     );
-    let source_topology = source.join("topologies").join(TOPOLOGY);
+    let source_profile = source.join("profiles").join(PROFILE);
     let source_metadata_before =
-        fs::read(source_topology.join("topology.yml")).expect("source metadata is missing");
+        fs::read(source_profile.join("config.yml")).expect("source metadata is missing");
     let source_payload_before =
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload is missing");
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload is missing");
     let target_files_before = files_under(&agent_dir);
     let state_before = state_snapshot_without_manifest(&temp.state_home());
-    let registry = temp.state_home().join("omp-topology/registry.json");
+    let registry = temp.state_home().join("omp-profile/registry.json");
 
     let installed = install_from_source(&temp, &agent_dir, &source, &["--version", "2.0.0"]);
     let message = output_text(&installed);
     assert!(
         !installed.status.success(),
-        "install unexpectedly accepted requested version 2.0.0 for topology version 1.2.3:\n{message}"
+        "install unexpectedly accepted requested version 2.0.0 for profile version 1.2.3:\n{message}"
     );
     assert!(
         message.contains("2.0.0") && message.contains("1.2.3"),
@@ -4139,12 +4233,12 @@ fn install_with_mismatched_version_fails_before_mutation() {
     );
 
     assert_eq!(
-        fs::read(source_topology.join("topology.yml")).expect("source metadata disappeared"),
+        fs::read(source_profile.join("config.yml")).expect("source metadata disappeared"),
         source_metadata_before,
         "version mismatch changed source metadata"
     );
     assert_eq!(
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload disappeared"),
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload disappeared"),
         source_payload_before,
         "version mismatch changed source payload"
     );
@@ -4177,20 +4271,20 @@ fn install_with_invalid_requested_version_fails_before_mutation() {
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     let existing = agent_dir.join("existing.txt");
     fs::write(&existing, b"pre-existing target file").expect("failed to seed target file");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
-        &[("payload.txt", b"source topology payload")],
+        &[("payload.txt", b"source profile payload")],
         "1.2.3",
     );
-    let source_topology = source.join("topologies").join(TOPOLOGY);
+    let source_profile = source.join("profiles").join(PROFILE);
     let source_metadata_before =
-        fs::read(source_topology.join("topology.yml")).expect("source metadata is missing");
+        fs::read(source_profile.join("config.yml")).expect("source metadata is missing");
     let source_payload_before =
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload is missing");
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload is missing");
     let target_files_before = files_under(&agent_dir);
     let state_before = state_snapshot_without_manifest(&temp.state_home());
-    let registry = temp.state_home().join("omp-topology/registry.json");
+    let registry = temp.state_home().join("omp-profile/registry.json");
 
     let installed = install_from_source(&temp, &agent_dir, &source, &["--version", "not-semver"]);
     let message = output_text(&installed);
@@ -4206,12 +4300,12 @@ fn install_with_invalid_requested_version_fails_before_mutation() {
     );
 
     assert_eq!(
-        fs::read(source_topology.join("topology.yml")).expect("source metadata disappeared"),
+        fs::read(source_profile.join("config.yml")).expect("source metadata disappeared"),
         source_metadata_before,
         "invalid requested version changed source metadata"
     );
     assert_eq!(
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload disappeared"),
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload disappeared"),
         source_payload_before,
         "invalid requested version changed source payload"
     );
@@ -4237,68 +4331,68 @@ fn install_with_invalid_requested_version_fails_before_mutation() {
 }
 
 #[test]
-fn install_without_version_rejects_invalid_topology_metadata() {
+fn install_without_version_rejects_invalid_profile_metadata() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     let existing = agent_dir.join("existing.txt");
     fs::write(&existing, b"pre-existing target file").expect("failed to seed target file");
-    let source = local_topology_source_with_version(
+    let source = local_profile_source_with_version(
         &temp,
         "fixture: true\n",
-        &[("payload.txt", b"source topology payload")],
+        &[("payload.txt", b"source profile payload")],
         "1.2",
     );
-    let source_topology = source.join("topologies").join(TOPOLOGY);
+    let source_profile = source.join("profiles").join(PROFILE);
     let source_metadata_before =
-        fs::read(source_topology.join("topology.yml")).expect("source metadata is missing");
+        fs::read(source_profile.join("config.yml")).expect("source metadata is missing");
     let source_payload_before =
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload is missing");
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload is missing");
     let target_files_before = files_under(&agent_dir);
     let state_before = state_snapshot_without_manifest(&temp.state_home());
-    let registry = temp.state_home().join("omp-topology/registry.json");
+    let registry = temp.state_home().join("omp-profile/registry.json");
 
     let installed = install_from_source(&temp, &agent_dir, &source, &[]);
     let message = output_text(&installed);
     assert!(
         !installed.status.success(),
-        "install unexpectedly accepted invalid declared topology version 1.2:\n{message}"
+        "install unexpectedly accepted invalid declared profile version 1.2:\n{message}"
     );
     let diagnostic = message.to_ascii_lowercase();
     assert!(
         diagnostic.contains("1.2")
             && (diagnostic.contains("invalid") || diagnostic.contains("semver")),
-        "invalid topology version diagnostic must identify declared version 1.2 as invalid:\n{message}"
+        "invalid profile version diagnostic must identify declared version 1.2 as invalid:\n{message}"
     );
 
     assert_eq!(
-        fs::read(source_topology.join("topology.yml")).expect("source metadata disappeared"),
+        fs::read(source_profile.join("config.yml")).expect("source metadata disappeared"),
         source_metadata_before,
-        "invalid topology metadata was changed"
+        "invalid profile metadata was changed"
     );
     assert_eq!(
-        fs::read(source_topology.join("agent/payload.txt")).expect("source payload disappeared"),
+        fs::read(source_profile.join("agent/payload.txt")).expect("source payload disappeared"),
         source_payload_before,
-        "invalid topology metadata changed source payload"
+        "invalid profile metadata changed source payload"
     );
     assert_eq!(files_under(&agent_dir), target_files_before);
     assert_eq!(
         fs::read(&existing).expect("target file disappeared"),
         b"pre-existing target file",
-        "invalid topology metadata changed target file"
+        "invalid profile metadata changed target file"
     );
     assert!(
         !manifest_path(&temp, &agent_dir).exists(),
-        "invalid topology metadata wrote an install manifest"
+        "invalid profile metadata wrote an install manifest"
     );
     assert!(
         !registry.exists(),
-        "invalid topology metadata wrote the registry"
+        "invalid profile metadata wrote the registry"
     );
     assert_eq!(
         state_snapshot_without_manifest(&temp.state_home()),
         state_before,
-        "invalid topology metadata changed installer state"
+        "invalid profile metadata changed installer state"
     );
     assert!(
         !temp.state_home().exists(),
@@ -4311,7 +4405,7 @@ fn config_yaml_default_update_preserves_deleted_config_and_candidate_ownership()
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
-    let source = local_topology_source(&temp, "version: first\n", &[]);
+    let source = local_profile_source(&temp, "version: first\n", &[]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -4327,10 +4421,10 @@ fn config_yaml_default_update_preserves_deleted_config_and_candidate_ownership()
 
     fs::remove_file(&active).expect("failed to simulate user deleting config.yml");
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
-    fs::write(&source_config, "version: second\n").expect("failed to update topology config");
+    fs::write(&source_config, "version: second\n").expect("failed to update profile config");
 
     let first_update =
         run_cli_without_agent_dir(&temp, &["update", "--install-id", "deleted-config"]);
@@ -4349,7 +4443,7 @@ fn config_yaml_default_update_preserves_deleted_config_and_candidate_ownership()
         output_text(&first_update)
     );
 
-    fs::write(&source_config, "version: third\n").expect("failed to update topology config");
+    fs::write(&source_config, "version: third\n").expect("failed to update profile config");
     let second_update =
         run_cli_without_agent_dir(&temp, &["update", "--install-id", "deleted-config"]);
     assert_success(&second_update);
@@ -4362,7 +4456,7 @@ fn config_yaml_default_update_preserves_deleted_config_and_candidate_ownership()
     let edited_candidate = b"version: chosen-locally\n";
     fs::write(agent_dir.join("config.yml.new"), edited_candidate)
         .expect("failed to edit config candidate");
-    fs::write(&source_config, "version: fourth\n").expect("failed to update topology config");
+    fs::write(&source_config, "version: fourth\n").expect("failed to update profile config");
     let collision = run_cli_without_agent_dir(&temp, &["update", "--install-id", "deleted-config"]);
     assert!(
         !collision.status.success(),
@@ -4384,7 +4478,7 @@ fn config_yaml_default_update_preserves_deleted_config_and_candidate_ownership()
 }
 
 #[test]
-fn config_yaml_merge_reconciles_topology_changes_and_preserves_profile_edits() {
+fn config_yaml_merge_reconciles_profile_changes_and_preserves_profile_edits() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
@@ -4394,7 +4488,7 @@ fn config_yaml_merge_reconciles_topology_changes_and_preserves_profile_edits() {
         "# profile note\nsettings:\n  eager: never\n  editable: source-value\nunrelated: keep-me\n",
     )
     .expect("failed to seed profile config");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "settings:\n  eager: always\n  added: first\n  removedBySource: source-value\n  editable: source-value\n",
         &[],
@@ -4416,7 +4510,7 @@ fn config_yaml_merge_reconciles_topology_changes_and_preserves_profile_edits() {
     }
     assert!(
         merged.contains("added: first"),
-        "merge omitted a topology setting:\n{merged}"
+        "merge omitted a profile setting:\n{merged}"
     );
 
     let local_edit = merged.replace("editable: source-value", "editable: changed-locally");
@@ -4424,16 +4518,16 @@ fn config_yaml_merge_reconciles_topology_changes_and_preserves_profile_edits() {
         local_edit, merged,
         "test fixture did not contain the expected setting"
     );
-    fs::write(&config, local_edit).expect("failed to make a local edit to a topology setting");
+    fs::write(&config, local_edit).expect("failed to make a local edit to a profile setting");
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::write(
         &source_config,
-        "settings:\n  eager: updated-topology\n  added: second\n  newSetting: introduced\n",
+        "settings:\n  eager: updated-profile\n  added: second\n  newSetting: introduced\n",
     )
-    .expect("failed to update topology config");
+    .expect("failed to update profile config");
 
     let updated = run_cli_without_agent_dir(
         &temp,
@@ -4461,7 +4555,7 @@ fn config_yaml_merge_reconciles_topology_changes_and_preserves_profile_edits() {
     }
     assert!(
         !reconciled.contains("removedBySource:"),
-        "merge retained an unchanged key dropped by the topology:\n{reconciled}"
+        "merge retained an unchanged key dropped by the profile:\n{reconciled}"
     );
 }
 
@@ -4473,7 +4567,7 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
     let config = agent_dir.join("config.yml");
     fs::write(&config, "# profile comment\nsettings:\n  eager: profile\n")
         .expect("failed to seed profile config");
-    let source = local_topology_source(&temp, "settings:\n  eager: topology\n", &[]);
+    let source = local_profile_source(&temp, "settings:\n  eager: profile\n", &[]);
 
     let installed = install_from_source(
         &temp,
@@ -4481,17 +4575,17 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
         &source,
         &[
             "--install-id",
-            "topology-precedence",
+            "profile-precedence",
             "--config-merge",
             "--config-precedence",
-            "topology",
+            "profile",
         ],
     );
     assert_success(&installed);
     let merged = fs::read_to_string(&config).expect("failed to read merged config");
     assert!(
-        merged.contains("eager: topology"),
-        "topology precedence did not win the shared key:\n{merged}"
+        merged.contains("eager: profile"),
+        "profile precedence did not win the shared key:\n{merged}"
     );
     assert!(
         merged.contains("# profile comment"),
@@ -4500,14 +4594,14 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
 
     fs::write(
         source
-            .join("topologies")
-            .join(TOPOLOGY)
+            .join("profiles")
+            .join(PROFILE)
             .join("agent/config.yml"),
-        "settings:\n  eager: next-topology\n",
+        "settings:\n  eager: next-profile\n",
     )
-    .expect("failed to update topology config");
+    .expect("failed to update profile config");
     let default_mode_update =
-        run_cli_without_agent_dir(&temp, &["update", "--install-id", "topology-precedence"]);
+        run_cli_without_agent_dir(&temp, &["update", "--install-id", "profile-precedence"]);
     assert_success(&default_mode_update);
     assert_eq!(
         fs::read(&config).expect("active config disappeared"),
@@ -4516,7 +4610,7 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
     );
     assert_eq!(
         fs::read(agent_dir.join("config.yml.new")).expect("default update omitted candidate"),
-        b"settings:\n  eager: next-topology\n"
+        b"settings:\n  eager: next-profile\n"
     );
 }
 
@@ -4528,7 +4622,7 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
     let config = agent_dir.join("config.yml");
     let original = b"# prior profile config\nprofileOnly: keep\n";
     fs::write(&config, original).expect("failed to seed profile config");
-    let source = local_topology_source(&temp, "topologyOnly: installed\n", &[]);
+    let source = local_profile_source(&temp, "packageOnly: installed\n", &[]);
 
     let plan = install_from_source(
         &temp,
@@ -4544,7 +4638,7 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
     assert_success(&plan);
     let plan_text = output_text(&plan);
     assert!(
-        plan_text.contains("topologyOnly"),
+        plan_text.contains("packageOnly"),
         "dry-run did not show the planned config replacement:\n{plan_text}"
     );
     assert_eq!(
@@ -4562,8 +4656,8 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
     assert_success(&replaced);
     let replacement = fs::read_to_string(&config).expect("replacement config disappeared");
     assert!(
-        replacement.contains("topologyOnly: installed"),
-        "replace did not publish the topology config:\n{replacement}"
+        replacement.contains("packageOnly: installed"),
+        "replace did not publish the profile config:\n{replacement}"
     );
     assert!(
         !replacement.contains("profileOnly"),
@@ -4584,7 +4678,7 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
     fs::create_dir_all(&edited_agent).expect("failed to create isolated agent directory");
     let edited_config = edited_agent.join("config.yml");
     fs::write(&edited_config, original).expect("failed to seed profile config");
-    let edited_source = local_topology_source(&edited_temp, "topologyOnly: installed\n", &[]);
+    let edited_source = local_profile_source(&edited_temp, "packageOnly: installed\n", &[]);
     let edited_install = install_from_source(
         &edited_temp,
         &edited_agent,
@@ -4593,7 +4687,7 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
     );
     assert_success(&edited_install);
 
-    let local_config = b"topologyOnly: edited-after-install\n";
+    let local_config = b"profileOnly: edited-after-install\n";
     fs::write(&edited_config, local_config).expect("failed to edit replacement");
     let edited_remove = run_cli_without_agent_dir(
         &edited_temp,
@@ -4616,21 +4710,21 @@ fn config_yaml_replace_restores_unchanged_replacement_and_preserves_later_edits(
 
 #[cfg(unix)]
 #[test]
-fn main_to_topology_directory_symlink_updates_only_declared_files_and_survives_remove() {
+fn main_to_profile_directory_symlink_updates_only_declared_files_and_survives_remove() {
     let temp = TestDir::new();
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let linked_target = topology_agent.join("sessions");
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = profile_agent.join("sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
-    fs::create_dir_all(&linked_target).expect("failed to create topology target directory");
+    fs::create_dir_all(&linked_target).expect("failed to create profile target directory");
     let user_file = linked_target.join("user-notes.md");
     fs::write(&user_file, b"leave this user data alone\n").expect("failed to seed user data");
     let link = agent_dir.join("sessions");
-    symlink(&linked_target, &link).expect("failed to create main-to-topology directory link");
+    symlink(&linked_target, &link).expect("failed to create main-to-profile directory link");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
         &[("sessions/managed.md", b"source version one\n")],
@@ -4639,7 +4733,7 @@ fn main_to_topology_directory_symlink_updates_only_declared_files_and_survives_r
         &temp,
         &agent_dir,
         &source,
-        &["--install-id", "main-topology-link"],
+        &["--install-id", "main-profile-link"],
     );
     assert_success(&installed);
     assert!(link.is_symlink(), "install replaced the main-profile link");
@@ -4653,16 +4747,15 @@ fn main_to_topology_directory_symlink_updates_only_declared_files_and_survives_r
         "install changed an undeclared file in the symlink target"
     );
 
-    let source_agent = source.join("topologies").join(TOPOLOGY).join("agent");
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
     fs::write(
         source_agent.join("sessions/managed.md"),
         b"source version two\n",
     )
-    .expect("failed to update the topology file");
+    .expect("failed to update the profile file");
     fs::write(source_agent.join("sessions/added.md"), b"newly declared\n")
-        .expect("failed to add a topology file");
-    let update =
-        run_cli_without_agent_dir(&temp, &["update", "--install-id", "main-topology-link"]);
+        .expect("failed to add a profile file");
+    let update = run_cli_without_agent_dir(&temp, &["update", "--install-id", "main-profile-link"]);
     assert_success(&update);
     assert!(link.is_symlink(), "update replaced the main-profile link");
     assert_eq!(
@@ -4686,16 +4779,16 @@ fn main_to_topology_directory_symlink_updates_only_declared_files_and_survives_r
     fs::remove_file(source_agent.join("sessions/added.md"))
         .expect("failed to drop the other managed source file");
     let dropped =
-        run_cli_without_agent_dir(&temp, &["update", "--install-id", "main-topology-link"]);
+        run_cli_without_agent_dir(&temp, &["update", "--install-id", "main-profile-link"]);
     assert_success(&dropped);
     assert_eq!(
         fs::read(linked_target.join("managed.md")).expect("update deleted a user-edited file"),
         b"user edit\n",
-        "update deleted a modified topology-owned file"
+        "update deleted a modified profile-owned file"
     );
     assert!(
         !linked_target.join("added.md").exists(),
-        "update retained an unchanged topology-owned file dropped by the source"
+        "update retained an unchanged profile-owned file dropped by the source"
     );
     assert_eq!(
         fs::read(&user_file).expect("unowned target file disappeared"),
@@ -4703,7 +4796,7 @@ fn main_to_topology_directory_symlink_updates_only_declared_files_and_survives_r
     );
 
     let removed =
-        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "main-topology-link"]);
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "main-profile-link"]);
     assert_success(&removed);
     assert!(link.is_symlink(), "remove deleted the main-profile symlink");
     assert!(
@@ -4726,14 +4819,14 @@ fn update_dry_run_reports_resolved_directory_symlink_target_for_dropped_file() {
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let linked_target = topology_agent.join("sessions");
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = profile_agent.join("sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(&linked_target).expect("failed to create selected-profile target");
     let link = agent_dir.join("sessions");
-    symlink(&linked_target, &link).expect("failed to create main-to-topology directory link");
+    symlink(&linked_target, &link).expect("failed to create main-to-profile directory link");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
         &[("sessions/dropped.md", b"source file\n")],
@@ -4752,7 +4845,7 @@ fn update_dry_run_reports_resolved_directory_symlink_target_for_dropped_file() {
     let config_before = fs::read(&config).expect("installed config is missing");
     let manifest = manifest_path(&temp, &agent_dir);
     let manifest_before = fs::read(&manifest).expect("ownership manifest is missing");
-    let source_agent = source.join("topologies").join(TOPOLOGY).join("agent");
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
     fs::remove_file(source_agent.join("sessions/dropped.md"))
         .expect("failed to drop the declared source file");
 
@@ -4800,14 +4893,14 @@ fn remove_dry_run_reports_resolved_directory_symlink_target() {
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let linked_target = topology_agent.join("sessions");
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = profile_agent.join("sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(&linked_target).expect("failed to create selected-profile target");
     let link = agent_dir.join("sessions");
-    symlink(&linked_target, &link).expect("failed to create main-to-topology directory link");
+    symlink(&linked_target, &link).expect("failed to create main-to-profile directory link");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
         &[("sessions/managed.md", b"managed file\n")],
@@ -4866,40 +4959,36 @@ fn remove_dry_run_reports_resolved_directory_symlink_target() {
 
 #[cfg(unix)]
 #[test]
-fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling() {
+fn main_to_profile_file_symlink_updates_declared_target_and_preserves_sibling() {
     let temp = TestDir::new();
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let linked_target = topology_agent.join("RULES.md");
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = profile_agent.join("RULES.md");
     let initial_contents = b"source version one\n";
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
-    fs::create_dir_all(&topology_agent).expect("failed to create topology agent directory");
-    fs::write(&linked_target, initial_contents).expect("failed to seed topology target file");
-    let user_file = topology_agent.join("user-notes.md");
+    fs::create_dir_all(&profile_agent).expect("failed to create profile agent directory");
+    fs::write(&linked_target, initial_contents).expect("failed to seed profile target file");
+    let user_file = profile_agent.join("user-notes.md");
     let user_contents = b"leave this user data alone\n";
     fs::write(&user_file, user_contents).expect("failed to seed target sibling data");
     let link = agent_dir.join("RULES.md");
-    symlink(&linked_target, &link).expect("failed to create main-to-topology file link");
+    symlink(&linked_target, &link).expect("failed to create main-to-profile file link");
 
-    let source =
-        local_topology_source(&temp, "setting: value\n", &[("RULES.md", initial_contents)]);
-    let source_file = source
-        .join("topologies")
-        .join(TOPOLOGY)
-        .join("agent/RULES.md");
+    let source = local_profile_source(&temp, "setting: value\n", &[("RULES.md", initial_contents)]);
+    let source_file = source.join("profiles").join(PROFILE).join("agent/RULES.md");
     assert_eq!(
-        fs::read(&linked_target).expect("topology target file disappeared"),
-        fs::read(&source_file).expect("topology source file disappeared"),
-        "target file must exist and match the topology source before install"
+        fs::read(&linked_target).expect("profile target file disappeared"),
+        fs::read(&source_file).expect("profile source file disappeared"),
+        "target file must exist and match the profile source before install"
     );
 
     let installed = install_from_source(
         &temp,
         &agent_dir,
         &source,
-        &["--install-id", "main-topology-file-link"],
+        &["--install-id", "main-profile-file-link"],
     );
     assert_success(&installed);
     assert!(
@@ -4911,7 +5000,7 @@ fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling()
         linked_target
     );
     assert_eq!(
-        fs::read(&linked_target).expect("install removed the topology target file"),
+        fs::read(&linked_target).expect("install removed the profile target file"),
         initial_contents
     );
     assert_eq!(
@@ -4921,11 +5010,9 @@ fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling()
     );
 
     let updated_contents = b"source version two\n";
-    fs::write(&source_file, updated_contents).expect("failed to update the topology source");
-    let update = run_cli_without_agent_dir(
-        &temp,
-        &["update", "--install-id", "main-topology-file-link"],
-    );
+    fs::write(&source_file, updated_contents).expect("failed to update the profile source");
+    let update =
+        run_cli_without_agent_dir(&temp, &["update", "--install-id", "main-profile-file-link"]);
     assert_success(&update);
     assert!(
         link.is_symlink(),
@@ -4936,7 +5023,7 @@ fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling()
         linked_target
     );
     assert_eq!(
-        fs::read(&linked_target).expect("topology target file disappeared"),
+        fs::read(&linked_target).expect("profile target file disappeared"),
         updated_contents,
         "update did not write the declared file at the symlink target"
     );
@@ -4945,10 +5032,8 @@ fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling()
         user_contents,
         "update changed an undeclared sibling file in the symlink target"
     );
-    let removed = run_cli_without_agent_dir(
-        &temp,
-        &["remove", "--install-id", "main-topology-file-link"],
-    );
+    let removed =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "main-profile-file-link"]);
     assert_success(&removed);
     assert!(
         link.is_symlink(),
@@ -4959,9 +5044,9 @@ fn main_to_topology_file_symlink_updates_declared_target_and_preserves_sibling()
         linked_target
     );
     assert_eq!(
-        fs::read(&linked_target).expect("remove deleted the pre-existing topology target file"),
+        fs::read(&linked_target).expect("remove deleted the pre-existing profile target file"),
         updated_contents,
-        "remove changed the pre-existing target file from the latest topology version"
+        "remove changed the pre-existing target file from the latest profile version"
     );
     assert_eq!(
         fs::read(&user_file).expect("remove deleted unowned target sibling data"),
@@ -4982,19 +5067,19 @@ fn remove_rejects_retargeted_adopted_file_symlink_before_mutation() {
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let old_target = topology_agent.join("RULES.md");
-    let new_target = topology_agent.join("alternate-RULES.md");
-    let old_contents = b"matching pre-existing topology file\n";
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let old_target = profile_agent.join("RULES.md");
+    let new_target = profile_agent.join("alternate-RULES.md");
+    let old_contents = b"matching pre-existing profile file\n";
     let new_contents = b"replacement profile file\n";
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
-    fs::create_dir_all(&topology_agent).expect("failed to create topology agent directory");
+    fs::create_dir_all(&profile_agent).expect("failed to create profile agent directory");
     fs::write(&old_target, old_contents).expect("failed to seed adopted target file");
     fs::write(&new_target, new_contents).expect("failed to seed replacement target file");
     let link = agent_dir.join("RULES.md");
-    symlink(&old_target, &link).expect("failed to create main-to-topology file link");
+    symlink(&old_target, &link).expect("failed to create main-to-profile file link");
 
-    let source = local_topology_source(&temp, "setting: value\n", &[("RULES.md", old_contents)]);
+    let source = local_profile_source(&temp, "setting: value\n", &[("RULES.md", old_contents)]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -5077,17 +5162,16 @@ fn remove_rejects_malformed_preexisting_manifest_without_mutation() {
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let topology_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
-    let linked_target = topology_agent.join("RULES.md");
-    let initial_contents = b"matching pre-existing topology file\n";
+    let profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = profile_agent.join("RULES.md");
+    let initial_contents = b"matching pre-existing profile file\n";
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
-    fs::create_dir_all(&topology_agent).expect("failed to create topology agent directory");
-    fs::write(&linked_target, initial_contents).expect("failed to seed topology target file");
+    fs::create_dir_all(&profile_agent).expect("failed to create profile agent directory");
+    fs::write(&linked_target, initial_contents).expect("failed to seed profile target file");
     let link = agent_dir.join("RULES.md");
-    symlink(&linked_target, &link).expect("failed to create main-to-topology file link");
+    symlink(&linked_target, &link).expect("failed to create main-to-profile file link");
 
-    let source =
-        local_topology_source(&temp, "setting: value\n", &[("RULES.md", initial_contents)]);
+    let source = local_profile_source(&temp, "setting: value\n", &[("RULES.md", initial_contents)]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -5100,7 +5184,7 @@ fn remove_rejects_malformed_preexisting_manifest_without_mutation() {
         "install replaced the main-profile file link"
     );
     assert_eq!(
-        fs::read(&linked_target).expect("install removed the topology target file"),
+        fs::read(&linked_target).expect("install removed the profile target file"),
         initial_contents
     );
 
@@ -5122,7 +5206,7 @@ fn remove_rejects_malformed_preexisting_manifest_without_mutation() {
     )
     .expect("failed to corrupt preexisting manifest metadata");
 
-    let target_before = fs::read(&linked_target).expect("topology target file is missing");
+    let target_before = fs::read(&linked_target).expect("profile target file is missing");
     let config = agent_dir.join("config.yml");
     let config_before = fs::read(&config).expect("installed config is missing");
     let manifest_before = fs::read(&manifest).expect("malformed ownership manifest is missing");
@@ -5136,7 +5220,7 @@ fn remove_rejects_malformed_preexisting_manifest_without_mutation() {
         output_text(&removed)
     );
     assert_eq!(
-        fs::read(&linked_target).expect("remove deleted the pre-existing topology target file"),
+        fs::read(&linked_target).expect("remove deleted the pre-existing profile target file"),
         target_before,
         "remove mutated the pre-existing target file"
     );
@@ -5161,7 +5245,7 @@ fn main_to_different_profile_symlink_fails_before_config_or_target_mutation() {
     let agent_dir = omp_home.join("agent");
     let selected_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/sessions");
     let other_target = omp_home
         .join("profiles")
@@ -5182,13 +5266,13 @@ fn main_to_different_profile_symlink_fails_before_config_or_target_mutation() {
 
     let link = agent_dir.join("sessions");
     symlink(&other_target, &link).expect("failed to link main agent path to other profile");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
-        "topology: config\n",
+        "profile: config\n",
         &[("sessions/managed.md", b"must not be written\n")],
     );
-    // Mirror the adjacent fixture: `-t TOPOLOGY` selects the installed
-    // topology, while `--agent-dir` keeps the target at the main agent tree.
+    // Mirror the adjacent fixture: `--profile PROFILE` selects the installed
+    // profile, while `--agent-dir` keeps the target at the main agent tree.
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -5244,7 +5328,7 @@ fn install_rejects_selected_profile_agent_symlink_to_other_profile() {
     let temp = TestDir::new();
     let omp_home = temp.0.join("home/.omp");
     let agent_dir = omp_home.join("agent");
-    let selected_profile_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
+    let selected_profile_agent = omp_home.join("profiles").join(PROFILE).join("agent");
     let other_profile_agent = omp_home.join("profiles/other/agent");
     let other_sessions = other_profile_agent.join("sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
@@ -5265,9 +5349,9 @@ fn install_rejects_selected_profile_agent_symlink_to_other_profile() {
     let sessions_link = agent_dir.join("sessions");
     symlink(&selected_target, &sessions_link)
         .expect("failed to link main agent path into selected profile");
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
-        "topology: config\n",
+        "profile: config\n",
         &[("sessions/managed.md", b"must not be written\n")],
     );
 
@@ -5315,25 +5399,25 @@ fn install_rejects_selected_profile_agent_symlink_to_other_profile() {
 
 #[cfg(unix)]
 #[test]
-fn main_to_topology_symlink_retarget_fails_before_writing_new_destination() {
+fn main_to_profile_symlink_retarget_fails_before_writing_new_destination() {
     let temp = TestDir::new();
     let omp_home = temp.0.join("home/.omp");
     let agent_dir = omp_home.join("agent");
     let old_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/sessions");
     let new_target = omp_home.join("profiles/other/agent/sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
-    fs::create_dir_all(&old_target).expect("failed to create original topology target");
+    fs::create_dir_all(&old_target).expect("failed to create original profile target");
     fs::create_dir_all(&new_target).expect("failed to create replacement target");
     fs::write(old_target.join("old-data"), b"original target\n")
         .expect("failed to seed original target");
     fs::write(new_target.join("new-data"), b"replacement target\n")
         .expect("failed to seed replacement target");
     let link = agent_dir.join("sessions");
-    symlink(&old_target, &link).expect("failed to create initial main-to-topology link");
-    let source = local_topology_source(
+    symlink(&old_target, &link).expect("failed to create initial main-to-profile link");
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
         &[("sessions/managed.md", b"source version one\n")],
@@ -5348,12 +5432,12 @@ fn main_to_topology_symlink_retarget_fails_before_writing_new_destination() {
 
     fs::write(
         source
-            .join("topologies")
-            .join(TOPOLOGY)
+            .join("profiles")
+            .join(PROFILE)
             .join("agent/sessions/managed.md"),
         b"source version two\n",
     )
-    .expect("failed to change topology source");
+    .expect("failed to change profile source");
     fs::remove_file(&link).expect("failed to remove original link");
     symlink(&new_target, &link).expect("failed to retarget main-profile link");
     let update = run_cli_without_agent_dir(&temp, &["update", "--install-id", "retargeted-link"]);
@@ -5388,7 +5472,7 @@ fn remove_rejects_retargeted_main_to_selected_profile_symlink_before_mutation() 
     let home = temp.0.join("home");
     let omp_home = home.join(".omp");
     let agent_dir = omp_home.join("agent");
-    let selected_profile = omp_home.join("profiles").join(TOPOLOGY);
+    let selected_profile = omp_home.join("profiles").join(PROFILE);
     let old_target = selected_profile.join("agent/sessions");
     let new_target = selected_profile.join("agent/alternate-sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
@@ -5404,7 +5488,7 @@ fn remove_rejects_retargeted_main_to_selected_profile_symlink_before_mutation() 
     let link = agent_dir.join("sessions");
     symlink(&old_target, &link).expect("failed to create main-to-selected-profile link");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
         &[
@@ -5472,7 +5556,7 @@ fn remove_rejects_retargeted_main_to_selected_profile_symlink_before_mutation() 
     assert_eq!(
         fs::read(&plain_managed_file).expect("remove deleted the plain managed file"),
         b"plain managed file\n",
-        "remove changed a topology-owned file outside the retargeted link"
+        "remove changed a profile-owned file outside the retargeted link"
     );
     assert_eq!(
         fs::read(&config).expect("remove deleted the active config"),
@@ -5489,7 +5573,7 @@ fn remove_rejects_retargeted_main_to_selected_profile_symlink_before_mutation() 
 
 #[cfg(unix)]
 #[test]
-fn main_to_topology_symlink_rejects_dangling_and_external_destinations() {
+fn main_to_profile_symlink_rejects_dangling_and_external_destinations() {
     for external in [false, true] {
         let temp = TestDir::new();
         let omp_home = temp.0.join("home/.omp");
@@ -5506,12 +5590,12 @@ fn main_to_topology_symlink_rejects_dangling_and_external_destinations() {
         } else {
             omp_home
                 .join("profiles")
-                .join(TOPOLOGY)
+                .join(PROFILE)
                 .join("agent/missing")
         };
         let link = agent_dir.join("sessions");
         symlink(&target, &link).expect("failed to create unsafe target link");
-        let source = local_topology_source(
+        let source = local_profile_source(
             &temp,
             "setting: value\n",
             &[("sessions/managed.md", b"must not be written\n")],
@@ -5539,7 +5623,7 @@ fn main_to_topology_symlink_rejects_dangling_and_external_destinations() {
             );
             assert!(
                 !outside.join("managed.md").exists(),
-                "failed install wrote the topology file outside ~/.omp"
+                "failed install wrote the profile file outside ~/.omp"
             );
         }
     }
@@ -5560,7 +5644,7 @@ fn explicit_agent_dir_rejects_sibling_profiles_symlink_outside_omp_home() {
     );
     let target_sessions = agent_parent
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/sessions");
     fs::create_dir_all(&target_sessions).expect("failed to create sibling profiles target");
     let unowned = target_sessions.join("unowned.md");
@@ -5569,10 +5653,10 @@ fn explicit_agent_dir_rejects_sibling_profiles_symlink_outside_omp_home() {
     let sessions_link = agent_dir.join("sessions");
     symlink(&target_sessions, &sessions_link).expect("failed to link sessions to sibling profiles");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
         "setting: value\n",
-        &[("sessions/managed.md", b"topology-managed content\n")],
+        &[("sessions/managed.md", b"profile-managed content\n")],
     );
     let installed = install_from_source(&temp, &agent_dir, &source, &[]);
 
@@ -5587,7 +5671,7 @@ fn explicit_agent_dir_rejects_sibling_profiles_symlink_outside_omp_home() {
     );
     assert!(
         !target_sessions.join("managed.md").exists(),
-        "failed install wrote the topology-managed file through the symlink"
+        "failed install wrote the profile-managed file through the symlink"
     );
     assert!(
         sessions_link.is_symlink(),
@@ -5616,8 +5700,8 @@ fn install_rejects_profiles_root_symlink_outside_omp_home_before_mutation() {
     let agent_dir = omp_home.join("agent");
     let external_profiles = temp.0.join("outside/profiles");
     let profiles_link = omp_home.join("profiles");
-    let target_sessions = external_profiles.join(TOPOLOGY).join("agent/sessions");
-    let linked_sessions = profiles_link.join(TOPOLOGY).join("agent/sessions");
+    let target_sessions = external_profiles.join(PROFILE).join("agent/sessions");
+    let linked_sessions = profiles_link.join(PROFILE).join("agent/sessions");
     fs::create_dir_all(&agent_dir).expect("failed to create real main agent directory");
     fs::create_dir_all(&target_sessions).expect("failed to create external profile target");
     symlink(&external_profiles, &profiles_link).expect("failed to link profiles root outside");
@@ -5632,9 +5716,9 @@ fn install_rejects_profiles_root_symlink_outside_omp_home_before_mutation() {
     let unowned_contents = b"user-owned external data\n";
     fs::write(&unowned, unowned_contents).expect("failed to seed external profile data");
 
-    let source = local_topology_source(
+    let source = local_profile_source(
         &temp,
-        "setting: topology\n",
+        "setting: profile\n",
         &[("sessions/managed.md", b"must not be written\n")],
     );
     let installed = install_from_source(&temp, &agent_dir, &source, &[]);
@@ -5691,7 +5775,7 @@ fn install_and_update_merge_through_preexisting_selected_profile_config_link() {
     let temp = TestDir::new();
     let omp_home = temp.0.join("home/.omp");
     let agent_dir = omp_home.join("agent");
-    let selected_agent = omp_home.join("profiles").join(TOPOLOGY).join("agent");
+    let selected_agent = omp_home.join("profiles").join(PROFILE).join("agent");
     let config = agent_dir.join("config.yml");
     let linked_target = selected_agent.join("config.yml");
     let user_only = selected_agent.join("user-only.txt");
@@ -5726,8 +5810,7 @@ fn install_and_update_merge_through_preexisting_selected_profile_config_link() {
     fs::write(&outside_sentinel, outside_before).expect("failed to seed outside sentinel");
     symlink(&linked_target, &config).expect("failed to create pre-install config symlink");
 
-    let source =
-        local_topology_source(&temp, "task:\n  eager: always\ninstallOnly: present\n", &[]);
+    let source = local_profile_source(&temp, "task:\n  eager: always\ninstallOnly: present\n", &[]);
     let alias = "preexisting-selected-profile-config-link";
     let installed = install_from_source(
         &temp,
@@ -5777,14 +5860,14 @@ fn install_and_update_merge_through_preexisting_selected_profile_config_link() {
     );
 
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::write(
         &source_config,
         "task:\n  eager: always\ninstallOnly: present\nupdateOnly: added\n",
     )
-    .expect("failed to update topology config");
+    .expect("failed to update profile config");
     let updated =
         run_cli_without_agent_dir(&temp, &["update", "--install-id", alias, "--config-merge"]);
     assert_success(&updated);
@@ -5840,7 +5923,7 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
     let config = agent_dir.join("config.yml");
     let linked_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(
@@ -5850,7 +5933,7 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
     )
     .expect("failed to create selected profile agent directory");
 
-    let source = local_topology_source(&temp, "setting: initial\n", &[]);
+    let source = local_profile_source(&temp, "setting: initial\n", &[]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -5864,11 +5947,11 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
     symlink(&linked_target, &config).expect("failed to link main config to selected profile");
 
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::write(&source_config, "setting: updated\n")
-        .expect("failed to change topology config for safe-default update");
+        .expect("failed to change profile config for safe-default update");
     let default_update = run_cli_without_agent_dir(
         &temp,
         &["update", "--install-id", "config-link-default-then-merge"],
@@ -5884,8 +5967,8 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
         "safe-default update changed the active profile config"
     );
 
-    fs::write(&source_config, "setting: updated\nnewTopology: added\n")
-        .expect("failed to add topology config key for merge update");
+    fs::write(&source_config, "setting: updated\nnewProfile: added\n")
+        .expect("failed to add profile config key for merge update");
     let merge_update = run_cli_without_agent_dir(
         &temp,
         &[
@@ -5905,7 +5988,7 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
     for expected in [
         "setting: initial",
         "profileOnly: preserve",
-        "newTopology: added",
+        "newProfile: added",
     ] {
         assert!(
             merged.contains(expected),
@@ -5922,7 +6005,7 @@ fn replace_config_backup_survives_non_replace_update_and_remove() {
     let config = agent_dir.join("config.yml");
     let original_config = b"# original user config\nprofileOnly: preserve\n";
     fs::write(&config, original_config).expect("failed to seed original config");
-    let source = local_topology_source(&temp, "topologyOnly: initial\n", &[]);
+    let source = local_profile_source(&temp, "profileOnly: initial\n", &[]);
     let alias = "replace-backup-non-replace-update";
     let installed = install_from_source(
         &temp,
@@ -5933,14 +6016,11 @@ fn replace_config_backup_survives_non_replace_update_and_remove() {
     assert_success(&installed);
 
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
-    fs::write(
-        &source_config,
-        "topologyOnly: updated\nnewTopology: added\n",
-    )
-    .expect("failed to change topology config before update");
+    fs::write(&source_config, "profileOnly: updated\nnewProfile: added\n")
+        .expect("failed to change profile config before update");
     let update = run_cli_without_agent_dir(&temp, &["update", "--install-id", alias]);
     assert_success(&update);
 
@@ -5966,7 +6046,7 @@ fn config_yaml_default_update_preserves_main_to_profile_symlink_and_publishes_ca
     let config = agent_dir.join("config.yml");
     let linked_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(
@@ -5976,8 +6056,8 @@ fn config_yaml_default_update_preserves_main_to_profile_symlink_and_publishes_ca
     )
     .expect("failed to create selected profile agent directory");
 
-    let topology_config = b"topology: updated candidate\n";
-    let source = local_topology_source(&temp, "topology: initial\n", &[]);
+    let profile_config = b"profile: updated candidate\n";
+    let source = local_profile_source(&temp, "profile: initial\n", &[]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -5991,10 +6071,10 @@ fn config_yaml_default_update_preserves_main_to_profile_symlink_and_publishes_ca
     fs::rename(&config, &linked_target).expect("failed to move config into selected profile");
     symlink(&linked_target, &config).expect("failed to link main config to selected profile");
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
-    fs::write(&source_config, topology_config).expect("failed to update topology config");
+    fs::write(&source_config, profile_config).expect("failed to update profile config");
 
     let update =
         run_cli_without_agent_dir(&temp, &["update", "--install-id", "config-link-default"]);
@@ -6015,8 +6095,8 @@ fn config_yaml_default_update_preserves_main_to_profile_symlink_and_publishes_ca
     assert_eq!(
         fs::read(agent_dir.join("config.yml.new"))
             .expect("safe-default update did not publish a config candidate"),
-        topology_config,
-        "candidate does not contain the topology config"
+        profile_config,
+        "candidate does not contain the profile config"
     );
 }
 
@@ -6030,7 +6110,7 @@ fn config_yaml_merge_update_writes_through_main_to_profile_symlink() {
     let config = agent_dir.join("config.yml");
     let linked_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(
@@ -6040,7 +6120,7 @@ fn config_yaml_merge_update_writes_through_main_to_profile_symlink() {
     )
     .expect("failed to create selected profile agent directory");
 
-    let source = local_topology_source(&temp, "setting: initial\n", &[]);
+    let source = local_profile_source(&temp, "setting: initial\n", &[]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -6053,11 +6133,11 @@ fn config_yaml_merge_update_writes_through_main_to_profile_symlink() {
     fs::rename(&config, &linked_target).expect("failed to move config into selected profile");
     symlink(&linked_target, &config).expect("failed to link main config to selected profile");
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
-    fs::write(&source_config, "setting: updated\nnewTopology: added\n")
-        .expect("failed to update topology config");
+    fs::write(&source_config, "setting: updated\nnewProfile: added\n")
+        .expect("failed to update profile config");
 
     let update = run_cli_without_agent_dir(
         &temp,
@@ -6081,7 +6161,7 @@ fn config_yaml_merge_update_writes_through_main_to_profile_symlink() {
     for preserved in [
         "setting: initial",
         "profileOnly: preserve",
-        "newTopology: added",
+        "newProfile: added",
     ] {
         assert!(
             merged.contains(preserved),
@@ -6100,7 +6180,7 @@ fn config_yaml_replace_update_writes_through_main_to_profile_symlink() {
     let config = agent_dir.join("config.yml");
     let linked_target = omp_home
         .join("profiles")
-        .join(TOPOLOGY)
+        .join(PROFILE)
         .join("agent/config.yml");
     fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
     fs::create_dir_all(
@@ -6110,7 +6190,7 @@ fn config_yaml_replace_update_writes_through_main_to_profile_symlink() {
     )
     .expect("failed to create selected profile agent directory");
 
-    let source = local_topology_source(&temp, "setting: initial\n", &[]);
+    let source = local_profile_source(&temp, "setting: initial\n", &[]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -6124,10 +6204,10 @@ fn config_yaml_replace_update_writes_through_main_to_profile_symlink() {
     symlink(&linked_target, &config).expect("failed to link main config to selected profile");
     let replacement = b"setting: replaced\n";
     let source_config = source
-        .join("topologies")
-        .join(TOPOLOGY)
+        .join("profiles")
+        .join(PROFILE)
         .join("agent/config.yml");
-    fs::write(&source_config, replacement).expect("failed to update topology config");
+    fs::write(&source_config, replacement).expect("failed to update profile config");
 
     let update = run_cli_without_agent_dir(
         &temp,
@@ -6150,7 +6230,7 @@ fn config_yaml_replace_update_writes_through_main_to_profile_symlink() {
     assert_eq!(
         fs::read(&linked_target).expect("replacement target config disappeared"),
         replacement,
-        "replace update did not write topology bytes at the resolved target"
+        "replace update did not write profile bytes at the resolved target"
     );
 }
 
@@ -6162,10 +6242,10 @@ fn replace_remove_retry_clears_restored_config_bookkeeping() {
     let config = agent_dir.join("config.yml");
     let prior_config = b"# prior profile config\nprofileOnly: keep\n";
     fs::write(&config, prior_config).expect("failed to seed prior config");
-    let managed_bytes = b"topology-managed file\n";
-    let source = local_topology_source(
+    let managed_bytes = b"profile-managed file\n";
+    let source = local_profile_source(
         &temp,
-        "topologyOnly: installed\n",
+        "profileOnly: installed\n",
         &[("managed.txt", managed_bytes)],
     );
     let installed = install_from_source(
@@ -6236,7 +6316,7 @@ fn install_alias_requires_profile_and_rejects_agent_dir_without_mutation() {
         .expect("failed to write fake omp");
     fs::set_permissions(&fake_omp, fs::Permissions::from_mode(0o755))
         .expect("failed to make fake omp executable");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let source = source.to_str().expect("source path is not UTF-8");
     let target = temp.0.join("target");
     let target_text = target.to_str().expect("target path is not UTF-8");
@@ -6245,7 +6325,7 @@ fn install_alias_requires_profile_and_rejects_agent_dir_without_mutation() {
         (
             "profile with agent-dir",
             vec![
-                "--profile",
+                "--target-profile",
                 "demo",
                 "--alias",
                 "omp-demo",
@@ -6258,7 +6338,7 @@ fn install_alias_requires_profile_and_rejects_agent_dir_without_mutation() {
             vec!["--alias", "omp-demo", "--agent-dir", target_text],
         ),
     ] {
-        let mut args = vec!["install", "-t", TOPOLOGY, "--source", source];
+        let mut args = vec!["install", "--profile", PROFILE, "--source", source];
         args.extend(extra_args);
         let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
             .args(&args)
@@ -6272,14 +6352,15 @@ fn install_alias_requires_profile_and_rejects_agent_dir_without_mutation() {
             "{label} unexpectedly proceeded: {output:?}"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("--profile"),
-            "{label} did not report its profile requirement/conflict:\n{stderr}"
-        );
         if label == "profile with agent-dir" {
             assert!(
                 stderr.contains("--agent-dir"),
-                "profile/agent-dir conflict was not identified:\n{stderr}"
+                "target-profile/agent-dir conflict was not identified:\n{stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("--target-profile"),
+                "{label} did not report its target-profile requirement:\n{stderr}"
             );
         }
         assert!(!omp_marker.exists(), "{label} invoked OMP");
@@ -6303,7 +6384,7 @@ fn installer_install_id_may_match_path_executable_without_shell_alias() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let source = source.to_str().expect("source path is not UTF-8");
     let omp_log = temp.0.join("omp-invocations.log");
     let alias_marker = temp.0.join("omp-alias-created");
@@ -6324,11 +6405,11 @@ fn installer_install_id_may_match_path_executable_without_shell_alias() {
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "-t",
-            TOPOLOGY,
+            "--profile",
+            PROFILE,
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--install-id",
             "teddy",
@@ -6346,7 +6427,7 @@ fn installer_install_id_may_match_path_executable_without_shell_alias() {
         b"payload"
     );
     let registry: serde_json::Value = serde_json::from_slice(
-        &fs::read(temp.state_home().join("omp-topology/registry.json"))
+        &fs::read(temp.state_home().join("omp-profile/registry.json"))
             .expect("install omitted registry"),
     )
     .expect("registry is not valid JSON");
@@ -6370,7 +6451,7 @@ fn installer_install_id_may_match_path_executable_without_shell_alias() {
 fn lifecycle_commands_reject_old_alias_flag_without_state_mutation() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
     let installed = install_from_source(
         &temp,
         &agent_dir,
@@ -6378,7 +6459,7 @@ fn lifecycle_commands_reject_old_alias_flag_without_state_mutation() {
         &["--install-id", "legacy-flag-check"],
     );
     assert_success(&installed);
-    let registry_path = temp.state_home().join("omp-topology/registry.json");
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
     let registry_before = fs::read(&registry_path).expect("registry is missing");
     let state_before = file_snapshot(&temp.state_home());
     let target_before = file_snapshot(&agent_dir);
@@ -6428,7 +6509,7 @@ fn shell_alias_dry_run_never_invokes_omp_alias_creation_or_mutates_state() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
 
     let output = run_install_from_source_with_path(
         &temp,
@@ -6471,7 +6552,7 @@ fn failed_omp_alias_creation_reports_partial_install_without_corrupting_json() {
         .join("home/.omp/profiles")
         .join(profile)
         .join("agent");
-    let source = local_named_topology_source(
+    let source = local_named_profile_source(
         &temp,
         "source",
         "alpha",
@@ -6505,11 +6586,11 @@ fn failed_omp_alias_creation_reports_partial_install_without_corrupting_json() {
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args([
             "install",
-            "-t",
+            "--profile",
             "alpha",
             "--source",
             source,
-            "--profile",
+            "--target-profile",
             profile,
             "--install-id",
             install_id,
@@ -6541,7 +6622,7 @@ fn failed_omp_alias_creation_reports_partial_install_without_corrupting_json() {
         "captured OMP output escaped into installer output:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("topology install is complete")
+        stderr.contains("profile install is complete")
             && stderr.contains("shell alias could not be created"),
         "failure omitted explicit partial-completion diagnostics:\n{stderr}"
     );
@@ -6554,10 +6635,10 @@ fn failed_omp_alias_creation_reports_partial_install_without_corrupting_json() {
     assert!(
         fs::read(agent_dir.join("payload.txt"))
             .is_ok_and(|payload| payload == b"committed payload"),
-        "failed shell-alias creation rolled back the committed topology payload"
+        "failed shell-alias creation rolled back the committed profile payload"
     );
     let registry: serde_json::Value = serde_json::from_slice(
-        &fs::read(temp.state_home().join("omp-topology/registry.json"))
+        &fs::read(temp.state_home().join("omp-profile/registry.json"))
             .expect("committed install registry is missing"),
     )
     .expect("committed registry is not valid JSON");
@@ -6576,7 +6657,7 @@ fn failed_omp_alias_creation_reports_partial_install_without_corrupting_json() {
 fn public_install_status_and_profiles_json_use_install_id_terminology() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("custom-agent");
-    let source = local_topology_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
+    let source = local_profile_source(&temp, "fixture: true\n", &[("payload.txt", b"payload")]);
 
     let installed = install_from_source(
         &temp,
@@ -6619,9 +6700,9 @@ fn public_install_status_and_profiles_json_use_install_id_terminology() {
     assert_success(&profiles);
     let profiles_json: serde_json::Value =
         serde_json::from_slice(&profiles.stdout).expect("profiles JSON is invalid");
-    let managed = profiles_json["profiles"]
+    let managed = profiles_json["target_profiles"]
         .as_array()
-        .expect("profiles JSON omitted its profiles array")
+        .expect("profiles JSON omitted its target_profiles array")
         .iter()
         .flat_map(|profile| profile["managed"].as_array().into_iter().flatten())
         .collect::<Vec<_>>();

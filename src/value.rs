@@ -1,6 +1,6 @@
 //! Type-sensitive semantic model of YAML config values.
 //!
-//! The installer compares topology-owned values against the live config and
+//! The installer compares profile-owned values against the live config and
 //! against values recorded in the ownership manifest. Manifest prior-value
 //! restoration is type-strict: booleans never equal integers, integers
 //! never equal floats, and strings never equal either, mirroring the
@@ -10,7 +10,7 @@
 //! map/sequence shape mismatches are rejected.
 //!
 //! Complexity: `resolve_path` is O(depth of path); `type_conflicts` is
-//! O(size of the topology config); `leaf_paths` is O(size of the topology
+//! O(size of the profile config); `leaf_paths` is O(size of the profile
 //! config). All are linear walks over already-parsed data with no repeated
 //! scanning.
 
@@ -143,7 +143,7 @@ pub fn resolve_path<'a>(node: &'a Value, parts: &[String]) -> Option<&'a Value> 
     Some(current)
 }
 
-/// Paths to scalar/sequence/empty-map leaves of a topology config mapping.
+/// Paths to scalar/sequence/empty-map leaves of a profile config mapping.
 ///
 /// An empty map counts as a leaf so installing `foo: {}` records ownership
 /// of the whole (absent or empty) key, exactly like the previous installer.
@@ -161,35 +161,40 @@ pub fn leaf_paths(node: &Value, prefix: &mut Vec<String>, out: &mut Vec<Vec<Stri
 }
 
 /// Collect dot-paths where the value shape is incompatible between the
-/// topology config and the existing user config, in sorted key order.
+/// profile config and the existing user config, in sorted key order.
 ///
 /// The comparison is structure-strict, not subtype-strict: nested maps are
 /// compared recursively, sequences and scalars of any subtype
 /// (boolean/string/number/null) are interchangeable, and only a shape
 /// mismatch — e.g. a map where the user has a scalar — is reported. A
-/// scalar topology value may replace a boolean, and vice versa, so string
+/// scalar profile value may replace a boolean, and vice versa, so string
 /// spellings such as `always`/`never` coexist with YAML booleans.
-pub fn type_conflicts(topo: &Value, user: &Value, prefix: &mut Vec<String>, out: &mut Vec<String>) {
-    let Value::Map(topo_map) = topo else {
+pub fn type_conflicts(
+    profile: &Value,
+    user: &Value,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<String>,
+) {
+    let Value::Map(profile_map) = profile else {
         return;
     };
-    for (key, topo_value) in topo_map {
+    for (key, profile_value) in profile_map {
         prefix.push(key.clone());
         if let Some(user_value) = match user {
             Value::Map(user_map) => user_map.get(key),
             _ => None,
         } {
-            match (topo_value, user_value) {
+            match (profile_value, user_value) {
                 (Value::Map(_), Value::Map(_)) => {
-                    type_conflicts(topo_value, user_value, prefix, out);
+                    type_conflicts(profile_value, user_value, prefix, out);
                 }
                 (Value::Seq(_), Value::Seq(_)) => {}
-                _ if is_scalar(topo_value) && is_scalar(user_value) => {}
+                _ if is_scalar(profile_value) && is_scalar(user_value) => {}
                 _ => out.push(format!(
-                    "config key '{}' has incompatible type: topology expects \
+                    "config key '{}' has incompatible type: profile expects \
                      {} but the existing value is a {}",
                     prefix.join("."),
-                    type_name(topo_value),
+                    type_name(profile_value),
                     type_name(user_value)
                 )),
             }
@@ -218,7 +223,7 @@ fn type_name(value: &Value) -> &'static str {
 }
 
 /// Render a value the way Python's `str()` rendered metadata fields, so
-/// manifest `topology_version` strings stay stable across the port.
+/// manifest `profile_version` strings stay stable across the port.
 pub fn display_metadata(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),

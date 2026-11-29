@@ -4,7 +4,7 @@
 //! keys the user changed are left alone; everything else is restored or
 //! deleted, with a timestamped snapshot taken before any mutation and
 //! rollback on failure. A `config.yml` the installer created from an
-//! absent file is deleted outright once every topology-owned key is
+//! absent file is deleted outright once every profile-owned key is
 //! resolved away and no other content remains. When anything is
 //! preserved, the removal is still successful (exit 0) but the ownership
 //! manifest keeps the unresolved state so a later retry can finish the
@@ -24,17 +24,17 @@ use crate::anchored::{EntryKind, RootFd};
 use crate::error::{CliError, io_err};
 use crate::fsx;
 use crate::install::{CONFIG_NEW_NAME, resolve_agent_dir};
+use crate::profile;
 use crate::registry;
 use crate::state;
 use crate::symlinks;
-use crate::topology;
 use crate::value::{self, Value};
 use crate::yamlwork;
 
 pub struct RemoveOptions<'a> {
-    pub topology: &'a str,
+    pub profile: &'a str,
     /// Stable XDG state anchor for manifest/state paths, independent of
-    /// topology checkout availability; removal never needs a checkout.
+    /// profile checkout availability; removal never needs a checkout.
     pub state_anchor: &'a Path,
     pub agent_dir: Option<&'a str>,
     pub skills_dir: Option<&'a str>,
@@ -208,26 +208,26 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         None => {
             if opts.dry_run {
                 out.push(format!(
-                    "dry-run: topology '{}' is not installed in {}; nothing to remove",
-                    opts.topology,
+                    "dry-run: profile '{}' is not installed in {}; nothing to remove",
+                    opts.profile,
                     agent_dir.display()
                 ));
                 return Ok(0);
             }
             return Err(CliError::Usage(format!(
-                "topology '{}' is not installed in {} (no ownership \
+                "profile '{}' is not installed in {} (no ownership \
                  manifest found)",
-                opts.topology,
+                opts.profile,
                 agent_dir.display()
             )));
         }
     };
-    if topology::manifest_topology(&manifest) != Some(opts.topology) {
-        let installed = topology::manifest_topology(&manifest).unwrap_or("unknown");
+    if profile::manifest_profile(&manifest) != Some(opts.profile) {
+        let installed = profile::manifest_profile(&manifest).unwrap_or("unknown");
         return Err(CliError::Usage(format!(
             "{} has '{installed}' installed, not '{}'",
             agent_dir.display(),
-            opts.topology
+            opts.profile
         )));
     }
 
@@ -239,7 +239,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     let mut manifest = manifest;
     let owned_files = validated_file_map(&manifest, "files")?;
     // Files flagged pre-existing reached their target through a
-    // user-made main->topology link before install: ownership was
+    // user-made main->profile link before install: ownership was
     // adopted, never created, so remove releases them from the manifest
     // without touching the file or the link — whether the file is still
     // present, was edited, or already went missing. They are not
@@ -334,7 +334,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             crate::anchored::StrictRoot::Pinned(pin) => Some(pin),
             crate::anchored::StrictRoot::Absent => None,
             crate::anchored::StrictRoot::Symlink => {
-                return Err(CliError::Topology(format!(
+                return Err(CliError::Profile(format!(
                     "refusing to continue: the skills root '{}' is a symlink",
                     skills_root.display()
                 )));
@@ -355,7 +355,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             .unwrap_or(&Json::Null),
     );
     // Set when install created the config file from an absent file: once
-    // every topology-owned key is resolved away and nothing else remains,
+    // every profile-owned key is resolved away and nothing else remains,
     // remove deletes the file instead of leaving an empty shell behind.
     let config_created = manifest
         .get("config_created")
@@ -367,7 +367,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
 
     // ---- single config snapshot: read the live file exactly once ----
     //
-    // The active config may live behind a supported main->topology link:
+    // The active config may live behind a supported main->profile link:
     // recheck the recorded link identity and resolve the target up front,
     // then read, rewrite, restore, and delete only the resolved target so
     // the visible symlink itself is never replaced with a regular file.
@@ -385,7 +385,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         let resolved = symlinks::resolve_owned_at(
             &roots,
             yamlwork::CONFIG_NAME,
-            opts.topology,
+            opts.profile,
             recorded_links.get(yamlwork::CONFIG_NAME),
         )?;
         config_target = resolved.resolved().to_path_buf();
@@ -414,7 +414,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     }
 
     // ---- plan files ----
-    // Files recorded behind a supported main->topology link are planned
+    // Files recorded behind a supported main->profile link are planned
     // against their resolved target; any link drift (retargeted, escaped,
     // or replaced by an unrecorded link) aborts the planning before any
     // mutation instead of silently touching a new destination.
@@ -427,13 +427,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     for (rel, recorded) in &owned_files {
         // Released without mutation, but only after the recorded link
         // identity is rechecked: an adopted entry reached its target
-        // through a user-made main->topology link, and a retargeted,
+        // through a user-made main->profile link, and a retargeted,
         // dangling, or unresolvable link must abort before any manifest
         // or registry mutation instead of silently releasing ownership
         // of a path that now points elsewhere. The resolved path is
         // discarded — release never mutates target bytes.
         if preexisting.contains(rel) {
-            symlinks::resolve_owned_at(&roots, rel, opts.topology, recorded_links.get(rel))?;
+            symlinks::resolve_owned_at(&roots, rel, opts.profile, recorded_links.get(rel))?;
             released_files.push(rel.clone());
             continue;
         }
@@ -444,7 +444,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             continue;
         }
         let resolved =
-            symlinks::resolve_owned_at(&roots, rel, opts.topology, recorded_links.get(rel))?;
+            symlinks::resolve_owned_at(&roots, rel, opts.profile, recorded_links.get(rel))?;
         let target = resolved.resolved().to_path_buf();
         owned_resolved.insert(rel.clone(), target.clone());
         if !resolved.exists().unwrap_or(false) {
@@ -577,7 +577,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // markers, or user-added keys/empty mappings left — is deleted
     // outright (mirroring install's rollback, which removes a config it
     // created from an absent file). Anything else keeps the file, with
-    // only the topology keys removed.
+    // only the profile keys removed.
     let planned_config_delete = config_created
         && config_usable
         && !config_deleted
@@ -647,7 +647,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     if opts.dry_run {
         out.push(format!(
             "dry-run: removing '{}' from {}",
-            opts.topology,
+            opts.profile,
             agent_dir.display()
         ));
         for rel in &removed_files {
@@ -904,7 +904,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             // (including a symlink whose target has identical bytes)
             // aborts instead of being destroyed. All checks and the
             // unlink run at the resolved target so a supported
-            // main->topology symlink at the visible path is never
+            // main->profile symlink at the visible path is never
             // replaced.
             if target_has_symlink(&roots, &config_target) || !target_is_file(&roots, &config_target)
             {
@@ -955,7 +955,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             // Restore the pre-replacement config, guarded exactly like the
             // merge restoration above: the live bytes must still match
             // what planning read. The write goes to the resolved target
-            // so a supported main->topology symlink stays intact.
+            // so a supported main->profile symlink stays intact.
             let live = if target_is_file(&roots, &config_target) {
                 Some(
                     read_target(&roots, &config_target)?
@@ -1469,7 +1469,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
         out.push(format!(
             "partially removed '{}'; ownership manifest kept at {} for retry",
-            opts.topology,
+            opts.profile,
             manifest_path.display()
         ));
         // Prune old snapshots after the successful mutation only; a prune
@@ -1521,8 +1521,8 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         ));
     }
     out.push(format!(
-        "removed topology '{}' from {}",
-        opts.topology,
+        "removed profile '{}' from {}",
+        opts.profile,
         agent_dir.display()
     ));
     for rel in &released_files {
@@ -1656,7 +1656,7 @@ fn write_target(
         Some((pin, rel)) => pin
             .write_atomic(&rel, data, mode)
             .map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: '{}' is outside every pinned root",
             target.display()
         ))),
@@ -1666,7 +1666,7 @@ fn write_target(
 fn remove_target(roots: &symlinks::Roots, target: &Path) -> Result<(), CliError> {
     match pin_for(roots, target) {
         Some((pin, rel)) => pin.remove_file(&rel).map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: '{}' is outside every pinned root",
             target.display()
         ))),
@@ -1716,7 +1716,7 @@ fn create_exclusive_under(
         Some(pin) => pin
             .write_exclusive(rel, data, mode)
             .map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: the skills root for '{}' is not pinned",
             target.display()
         ))),
@@ -1726,7 +1726,7 @@ fn create_exclusive_under(
 fn remove_under(pin: &Option<RootFd>, rel: &str, target: &Path) -> Result<(), CliError> {
     match pin {
         Some(pin) => pin.remove_file(rel).map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: the skills root for '{}' is not pinned",
             target.display()
         ))),
@@ -1748,7 +1748,7 @@ fn write_under(
         Some(pin) => pin
             .write_atomic(rel, data, mode)
             .map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: the skills root for '{}' is not pinned",
             target.display()
         ))),

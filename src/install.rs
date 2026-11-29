@@ -4,13 +4,13 @@
 //! The planning phase reads every target exactly once and refuses all
 //! collisions before mutating anything; the apply phase re-verifies the
 //! live files just before each replacement so a concurrent edit is never
-//! clobbered. Updates also reconcile state the new topology no longer
+//! clobbered. Updates also reconcile state the new profile no longer
 //! ships: dropped source files and config leaves are released from
 //! ownership, and unedited ones are deleted or restored to the user's
 //! prior values. Rollback undoes only what the run actually changed,
 //! re-verifying the live bytes first. Complexity: planning is O(S + F)
 //! for S overlay bytes and F tracked files (one read and one hash per
-//! candidate), the merge is O(topology config size), and rollback is
+//! candidate), the merge is O(profile config size), and rollback is
 //! O(files written this run).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -22,10 +22,10 @@ use crate::anchored::RootFd;
 use crate::config_mode::{ConfigMode, MergePrecedence};
 use crate::error::{CliError, io_err};
 use crate::fsx;
+use crate::profile;
 use crate::registry;
 use crate::state;
 use crate::symlinks::{self, ResolvedAt, Roots};
-use crate::topology;
 use crate::value::{self, Value};
 use crate::yamlwork;
 
@@ -37,12 +37,12 @@ fn not_found_io() -> std::io::Error {
     std::io::Error::from(std::io::ErrorKind::NotFound)
 }
 
-/// Read a topology-source config input lexically from its checkout.
+/// Read a profile-source config input lexically from its checkout.
 /// Source inputs live outside the pinned agent/profiles target roots, so
 /// `symlinks::read_pinned` does not apply to them: it is strict for
 /// resolved install targets and returns `Ok(None)` for a path under a
 /// configured root that is not pinned, which would silently treat the
-/// topology config as empty and lose both its values and the type-conflict
+/// profile config as empty and lose both its values and the type-conflict
 /// detection. An absent file is `Ok(None)`, matching the pre-pin behavior.
 fn read_source_config(path: &Path) -> Result<Option<Vec<u8>>, CliError> {
     if !fsx::lexists(path) {
@@ -61,12 +61,12 @@ enum CandidateAction {
 }
 
 pub struct InstallOptions<'a> {
-    pub topology: &'a str,
-    /// Explicit source-tree root to resolve the topology in; the CLI
+    pub profile: &'a str,
+    /// Explicit source-tree root to resolve the profile in; the CLI
     /// passes the resolved source root (the checkout root by default).
-    pub topology_root: &'a Path,
+    pub profile_root: &'a Path,
     /// Stable XDG state anchor for manifest/state paths, independent of
-    /// topology checkout availability.
+    /// profile checkout availability.
     pub state_anchor: &'a Path,
     pub agent_dir: Option<&'a str>,
     pub skills_dir: Option<&'a str>,
@@ -82,8 +82,8 @@ pub struct InstallOptions<'a> {
     /// recovery markers so a sibling install's rollback snapshot is never
     /// cleared.
     pub install_id: Option<&'a str>,
-    /// Exact topology metadata version assertion: when given, the
-    /// resolved topology's declared `version` must equal this version
+    /// Exact profile metadata version assertion: when given, the
+    /// resolved profile's declared `version` must equal this version
     /// exactly (never a range, never compared against a recorded
     /// version), checked before any target or registry mutation.
     pub expected_version: Option<&'a semver::Version>,
@@ -151,13 +151,13 @@ fn validate_manifest_hashes(manifest: &Option<Json>) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Refuse incompatible scalar/map pairings between the topology config
+/// Refuse incompatible scalar/map pairings between the profile config
 /// model and the active config model. Shared by `preflight_config_types`
 /// and `run` so the lock-free preflight and the locked revalidation
 /// reject with the identical message.
-fn refuse_config_type_conflicts(topo_model: &Value, user_model: &Value) -> Result<(), CliError> {
+fn refuse_config_type_conflicts(package_model: &Value, user_model: &Value) -> Result<(), CliError> {
     let mut conflicts = Vec::new();
-    value::type_conflicts(topo_model, user_model, &mut Vec::new(), &mut conflicts);
+    value::type_conflicts(package_model, user_model, &mut Vec::new(), &mut conflicts);
     if !conflicts.is_empty() {
         return Err(CliError::Usage(format!(
             "refusing to install: incompatible config types:\n  - {}",
@@ -167,9 +167,9 @@ fn refuse_config_type_conflicts(topo_model: &Value, user_model: &Value) -> Resul
     Ok(())
 }
 
-/// Replace mode swaps the whole active config for the verbatim topology
+/// Replace mode swaps the whole active config for the verbatim profile
 /// bytes, so every config key a sibling alias owns — disjoint from this
-/// topology's config or not — is overwritten or removed. Fail closed;
+/// profile's config or not — is overwritten or removed. Fail closed;
 /// merge mode is the way to share a config between aliases.
 fn refuse_replace_over_sibling_ownership(
     cross_alias: &registry::CrossAliasOwnership,
@@ -189,23 +189,24 @@ fn refuse_replace_over_sibling_ownership(
 }
 
 /// Read-only preflight for a replace-mode install or update: refuse when
-/// the topology ships a config whose verbatim replacement of the active
+/// the profile ships a config whose verbatim replacement of the active
 /// config would overwrite or remove config keys a sibling alias owns.
 /// `update` stages a Partial registry entry before `run` repeats this
 /// check under the lock, so it must refuse here for the update to leave
 /// both the registry and the target untouched; `run` still re-checks
 /// under the lock so ownership recorded in between fails closed. A
-/// symlinked or absent topology config plans no replacement (`run`
+/// symlinked or absent profile config plans no replacement (`run`
 /// refuses the symlink with its own wording), so there is nothing a
 /// sibling could lose.
 pub fn preflight_replace_ownership(
-    topology_dir: &Path,
+    profile_dir: &Path,
     state_anchor: &Path,
     agent_dir: &Path,
     manifest_path: &Path,
 ) -> Result<(), CliError> {
-    let topo_config_path = topology_dir.join("agent").join(yamlwork::CONFIG_NAME);
-    if fsx::is_symlink(&topo_config_path) || read_source_config(&topo_config_path)?.is_none() {
+    let package_config_path = profile_dir.join("agent").join(yamlwork::CONFIG_NAME);
+    if fsx::is_symlink(&package_config_path) || read_source_config(&package_config_path)?.is_none()
+    {
         return Ok(());
     }
     let cross_alias = registry::cross_alias_ownership(state_anchor, agent_dir, manifest_path)?;
@@ -218,25 +219,25 @@ pub fn preflight_replace_ownership(
 /// behind. `run` repeats the check under the lock before mutating, so a
 /// config edited between preflight and lock acquisition still fails
 /// closed. Config shapes `run` refuses with their own messages (symlink
-/// or non-file configs, symlinked topology configs) pass here so those
+/// or non-file configs, symlinked profile configs) pass here so those
 /// refusals keep their exact wording.
 pub fn preflight_config_types(
-    topology_root: &Path,
-    topology: &str,
+    profile_root: &Path,
+    profile: &str,
     agent_dir: Option<&str>,
 ) -> Result<(), CliError> {
-    let topology_dir = topology::find_topology(topology_root, topology, true)?;
+    let profile_dir = profile::find_profile(profile_root, profile, true)?;
     let agent_dir = resolve_agent_dir(agent_dir)?;
     let roots = symlinks::Roots::open(&agent_dir)?;
-    let topo_config_path = topology_dir.join("agent").join(yamlwork::CONFIG_NAME);
-    if fsx::is_symlink(&topo_config_path) {
+    let package_config_path = profile_dir.join("agent").join(yamlwork::CONFIG_NAME);
+    if fsx::is_symlink(&package_config_path) {
         return Ok(());
     }
-    let topo_model = match read_source_config(&topo_config_path)? {
+    let package_model = match read_source_config(&package_config_path)? {
         Some(bytes) => {
-            let doc = yamlwork::parse_config(&bytes, "topology config")?;
+            let doc = yamlwork::parse_config(&bytes, "profile config")?;
             yamlwork::migrate(&doc);
-            yamlwork::model_of(&doc, "topology config")?
+            yamlwork::model_of(&doc, "profile config")?
         }
         None => Value::Map(BTreeMap::new()),
     };
@@ -251,7 +252,7 @@ pub fn preflight_config_types(
     let what = format!("config '{}'", config_path.display());
     let doc = yamlwork::parse_config(&bytes, &what)?;
     let user_model = yamlwork::migrated_model(&doc, &what)?;
-    refuse_config_type_conflicts(&topo_model, &user_model)
+    refuse_config_type_conflicts(&package_model, &user_model)
 }
 
 /// Record an owner alias named by a collision diagnostic, deduplicated
@@ -265,7 +266,7 @@ fn note_collision_owner(owners: &mut Vec<String>, owner: &str) {
     }
 }
 
-/// Refuse unsupported symlink topology and file-name collisions on the
+/// Refuse unsupported symlink shapes and file-name collisions on the
 /// install targets before the caller takes the registry lock: lock
 /// acquisition creates the state home, and a refused install must leave
 /// no side effects behind. Every refusal raised here is one `run` raises
@@ -276,14 +277,14 @@ fn note_collision_owner(owners: &mut Vec<String>, owner: &str) {
 /// accepted; `run` repeats the resolution under the lock, so a target
 /// changed in between still fails closed.
 pub fn preflight_target_links(
-    topology_root: &Path,
-    topology: &str,
+    profile_root: &Path,
+    profile: &str,
     agent_dir: Option<&str>,
     skills_dir: Option<&str>,
     state_anchor: &Path,
     manifest_path: Option<&Path>,
 ) -> Result<(), CliError> {
-    let topology_dir = topology::find_topology(topology_root, topology, true)?;
+    let profile_dir = profile::find_profile(profile_root, profile, true)?;
     let agent_dir = resolve_agent_dir(agent_dir)?;
     // Pin the agent directory and the OMP profiles/agent trees once for
     // the whole preflight: every read below is checked against these
@@ -303,8 +304,8 @@ pub fn preflight_target_links(
         .and_then(|manifest| manifest.get("skills_dir"))
         .and_then(Json::as_str)
         .map(str::to_string);
-    let meta = topology::topology_metadata(&topology_dir)?;
-    let meta_name = topology::meta_name(&meta);
+    let meta = profile::profile_metadata(&profile_dir)?;
+    let meta_name = profile::meta_name(&meta);
 
     // Mirror the skills-root validation from `run` (a symlinked --skills-dir
     // must refuse before the lock-created state home appears).
@@ -368,7 +369,7 @@ pub fn preflight_target_links(
     // be raised here as well, ahead of the registry lock, so a refusal
     // leaves no state home behind. `run` repeats the detection under the
     // lock, so a target changed in between still fails closed.
-    let sources = topology::source_agent_files(&topology_dir)?;
+    let sources = profile::source_agent_files(&profile_dir)?;
     let mut agent_sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut skill_sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (rel, source_bytes) in sources {
@@ -386,7 +387,7 @@ pub fn preflight_target_links(
         .collect();
     let mut collisions: Vec<String> = Vec::new();
     let mut collision_owners: Vec<String> = Vec::new();
-    // Supported main->topology links seen at their resolved target, for the
+    // Supported main->profile links seen at their resolved target, for the
     // same byte-identical adoption exception `run` grants.
     let mut linked_targets: BTreeSet<String> = BTreeSet::new();
     for rel in agent_sources.keys() {
@@ -451,13 +452,13 @@ pub fn preflight_target_links(
         }
         // Any pre-existing file without our manifest is a collision, even
         // if byte-identical — the same rule `run` applies. The single
-        // exception is a file reached through a supported main->topology
-        // link whose live bytes exactly match the topology source.
+        // exception is a file reached through a supported main->profile
+        // link whose live bytes exactly match the profile source.
         let adopted = linked_targets.contains(rel.as_str())
             && agent_source_hashes.get(rel.as_str()) == Some(&fsx::sha256_hex(&current));
         if !adopted {
             collisions.push(format!(
-                "{rel} already exists and is not owned by this topology \
+                "{rel} already exists and is not owned by this profile \
                  (unowned file-name collision)"
             ));
         }
@@ -511,7 +512,7 @@ pub fn preflight_target_links(
             if !owned_skill_files.contains(rel) {
                 collisions.push(format!(
                     "{rel} already exists under skills root '{}' and is \
-                     not owned by this topology (unowned file-name collision)",
+                     not owned by this profile (unowned file-name collision)",
                     root.display()
                 ));
             }
@@ -536,7 +537,7 @@ pub fn preflight_target_links(
     Ok(())
 }
 
-/// Strict SemVer gate for a resolved topology's declared `version`,
+/// Strict SemVer gate for a resolved profile's declared `version`,
 /// shared by `cmd_install`'s preflight (run after source resolution but
 /// before the registry lock, so a refused first-time install leaves the
 /// previously absent state root absent) and [`run`] (repeated under the
@@ -546,15 +547,15 @@ pub fn preflight_target_links(
 /// being recorded or compared ad hoc, and a requested expectation must
 /// match the declared version exactly (an assertion, never a range).
 pub fn validate_declared_version(
-    topology: &str,
+    profile: &str,
     metadata_path: &Path,
     declared: &str,
     expected_version: Option<&semver::Version>,
 ) -> Result<semver::Version, CliError> {
     let declared_version = semver::Version::parse(declared).map_err(|err| {
-        CliError::Topology(format!(
-            "topology '{topology}' declares version '{declared}' in {}, which \
-             is not valid SemVer ({err}); fix the topology's topology.yml \
+        CliError::Profile(format!(
+            "profile '{profile}' declares version '{declared}' in {}, which \
+             is not valid SemVer ({err}); fix the profile's config.yml \
              before installing",
             metadata_path.display(),
         ))
@@ -563,8 +564,8 @@ pub fn validate_declared_version(
         && *expected != declared_version
     {
         return Err(CliError::Usage(format!(
-            "refusing to install: requested version {expected} but topology \
-             '{topology}' declares version {declared_version} in {}; pass the \
+            "refusing to install: requested version {expected} but profile \
+             '{profile}' declares version {declared_version} in {}; pass the \
              declared version or drop --version to accept it",
             metadata_path.display(),
         )));
@@ -573,9 +574,9 @@ pub fn validate_declared_version(
 }
 
 pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError> {
-    let topology_root = opts.topology_root;
+    let profile_root = opts.profile_root;
     let state_anchor = opts.state_anchor;
-    let topology_dir = topology::find_topology(topology_root, opts.topology, true)?;
+    let profile_dir = profile::find_profile(profile_root, opts.profile, true)?;
     let agent_dir = resolve_agent_dir(opts.agent_dir)?;
     // The ownership manifest this install owns: a per-install-ID
     // manifest when several install IDs share the agent directory, else
@@ -589,59 +590,60 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // per-target re-verifications all go through these descriptors.
     let roots = Roots::open(&agent_dir)?;
 
-    let meta = topology::topology_metadata(&topology_dir)?;
-    let meta_name = topology::meta_name(&meta);
-    let meta_version = topology::meta_version(&meta);
+    let meta = profile::profile_metadata(&profile_dir)?;
+    let meta_name = profile::meta_name(&meta);
+    let meta_version = profile::meta_version(&meta);
     // SemVer gate, before any preflight/target/registry mutation so every
     // refusal below leaves the target, the registry, and the state home
     // untouched; `cmd_install` runs the same check via
     // [`validate_declared_version`] before acquiring the registry lock,
     // and it is repeated here under the lock to close source-mutation
     // races. The manifest still records the original declared string.
-    let metadata_path = topology_dir.join("topology.yml");
+    let metadata_path = profile_dir.join("config.yml");
     validate_declared_version(
-        opts.topology,
+        opts.profile,
         &metadata_path,
         &meta_version,
         opts.expected_version,
     )?;
-    let topo_config_path = topology_dir.join("agent").join(yamlwork::CONFIG_NAME);
-    if fsx::is_symlink(&topo_config_path) {
-        return Err(CliError::Topology(format!(
-            "topology config '{}' is a symlink; refusing",
-            topo_config_path.display()
+    let package_config_path = profile_dir.join("agent").join(yamlwork::CONFIG_NAME);
+    if fsx::is_symlink(&package_config_path) {
+        return Err(CliError::Profile(format!(
+            "profile config '{}' is a symlink; refusing",
+            package_config_path.display()
         )));
     }
-    // The topology document is the graft source: run it through the YAML
+    // The profile document is the graft source: run it through the YAML
     // 1.1 -> 1.2 migration so values like `on` keep their historical
     // boolean meaning while injected spellings are unambiguous. The raw
     // bytes are kept as well: candidate publication and full replacement
     // copy the source file verbatim rather than a re-serialization.
-    let (topo_doc, topo_model, topo_config_raw) = match read_source_config(&topo_config_path)? {
-        Some(bytes) => {
-            let doc = yamlwork::parse_config(&bytes, "topology config")?;
-            yamlwork::migrate(&doc);
-            let model = yamlwork::model_of(&doc, "topology config")?;
-            (Some(doc), model, Some(bytes))
-        }
-        None => (None, Value::Map(BTreeMap::new()), None),
-    };
+    let (package_doc, package_model, package_config_raw) =
+        match read_source_config(&package_config_path)? {
+            Some(bytes) => {
+                let doc = yamlwork::parse_config(&bytes, "profile config")?;
+                yamlwork::migrate(&doc);
+                let model = yamlwork::model_of(&doc, "profile config")?;
+                (Some(doc), model, Some(bytes))
+            }
+            None => (None, Value::Map(BTreeMap::new()), None),
+        };
 
     let config_path = agent_dir.join(yamlwork::CONFIG_NAME);
     // The active config snapshot is read further down, once the recorded
     // manifest link identities are loaded: the config may live behind a
-    // supported main->topology symlink, which is resolved through the
-    // same trust and identity validation as topology-declared files.
+    // supported main->profile symlink, which is resolved through the
+    // same trust and identity validation as profile-declared files.
 
     let existing_manifest = state::load_manifest_at(&manifest_path, state_anchor)?;
     validate_manifest_hashes(&existing_manifest)?;
     if let Some(manifest) = &existing_manifest
-        && topology::manifest_topology(manifest) != Some(meta_name.as_str())
+        && profile::manifest_profile(manifest) != Some(meta_name.as_str())
     {
-        let installed = topology::manifest_topology(manifest).unwrap_or("unknown");
+        let installed = profile::manifest_profile(manifest).unwrap_or("unknown");
         return Err(CliError::Usage(format!(
             "refusing to install: this install ID's ownership manifest for {} \
-             records topology '{installed}'; one topology per install ID \
+             records profile '{installed}'; one profile per install ID \
              (remove it first)",
             agent_dir.display()
         )));
@@ -676,7 +678,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         {
             return Err(CliError::Usage(format!(
                 "refusing to install: {} already has this \
-                 topology installed with skills root '{recorded}'; remove \
+                 profile installed with skills root '{recorded}'; remove \
                  it first or pass the recorded --skills-dir",
                 agent_dir.display()
             )));
@@ -719,7 +721,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .map(|files| files.keys().cloned().collect())
         .unwrap_or_default();
 
-    // Profile-visible main->topology links recorded by a previous run.
+    // Profile-visible main->profile links recorded by a previous run.
     // Their identity (target + link inode) is re-verified before any
     // mutation so a retargeted or replaced link fails closed instead of
     // silently writing through to a new destination.
@@ -727,10 +729,10 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .as_ref()
         .map(symlinks::links_from_manifest)
         .unwrap_or_default();
-    // The active config may itself live behind a supported main->topology
+    // The active config may itself live behind a supported main->profile
     // link (main `~/.omp/agent/config.yml` -> the selected profile's own
     // `agent/config.yml`). Resolve it through the same trust and identity
-    // validation as topology-declared files: a drifted, dangling,
+    // validation as profile-declared files: a drifted, dangling,
     // escaping, or newly appeared link fails closed before any mutation,
     // and every active-config read, write, restore, and rollback goes to
     // the resolved target so the visible symlink itself is never
@@ -801,12 +803,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // Same check as `preflight_config_types`, repeated under the registry
     // lock so a config edited between the lock-free preflight and this
     // run still fails closed before any mutation.
-    refuse_config_type_conflicts(&topo_model, &user_model)?;
+    refuse_config_type_conflicts(&package_model, &user_model)?;
     // Files flagged pre-existing in the manifest reached their target
-    // through a user-made main->topology link before install: ownership
+    // through a user-made main->profile link before install: ownership
     // was adopted, never created, so remove and source-drop release them
     // without deleting. The flag carries forward for as long as the
-    // topology ships the file.
+    // profile ships the file.
     let mut preexisting_files: BTreeSet<String> = existing_manifest
         .as_ref()
         .and_then(|manifest| manifest.get("preexisting"))
@@ -838,7 +840,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
 
     // ---- collision detection (before any mutation) ----
-    let sources = topology::source_agent_files(&topology_dir)?;
+    let sources = profile::source_agent_files(&profile_dir)?;
     let mut agent_sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut skill_sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (rel, source_bytes) in sources {
@@ -865,18 +867,18 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut current_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut current_hashes: BTreeMap<String, String> = BTreeMap::new();
     // Profile-visible link identities adopted (initial install) or
-    // carried forward (update) for the files this topology ships.
+    // carried forward (update) for the files this profile ships.
     let mut link_identities: BTreeMap<String, symlinks::LinkIdentity> = BTreeMap::new();
     // Resolved write target per shipped relative path: the plain
     // agent-dir path, or the profile-visible target behind a supported
-    // main->topology link.
+    // main->profile link.
     let mut agent_resolved: BTreeMap<String, PathBuf> = BTreeMap::new();
     // Modes of backed-up targets, captured together with the read that
     // retained their bytes, so a rollback can restore the original
     // permissions instead of the restrictive atomic-write default.
     let mut backup_modes: BTreeMap<PathBuf, u32> = BTreeMap::new();
     for rel in agent_sources.keys() {
-        // Supported main->topology links are followed to their resolved
+        // Supported main->profile links are followed to their resolved
         // target (recording the identity for later rechecks); any other
         // link shape (dangling, escaping ~/.omp, retargeted, or a new
         // link where the manifest recorded a plain path) is a collision.
@@ -937,8 +939,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 // Any pre-existing file without our manifest is a collision,
                 // even if byte-identical: remove must never delete a file the
                 // user owned before install. The single exception is a file
-                // reached through a supported main->topology link whose live
-                // bytes exactly match the topology source — the hand-made
+                // reached through a supported main->profile link whose live
+                // bytes exactly match the profile source — the hand-made
                 // equivalent of what install would have written. It is
                 // adopted and flagged pre-existing so remove and source-drop
                 // release it without deleting; a differing unowned target,
@@ -947,7 +949,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     && agent_source_hashes.get(rel) == Some(&current_hash);
                 if !adopted {
                     collisions.push(format!(
-                        "{rel} already exists and is not owned by this topology \
+                        "{rel} already exists and is not owned by this profile \
                          (unowned file-name collision)"
                     ));
                 } else {
@@ -1030,7 +1032,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // deleted are preserved by the update planning below.
                     collisions.push(format!(
                         "{rel} already exists under skills root '{}' and is \
-                         not owned by this topology (unowned file-name collision)",
+                         not owned by this profile (unowned file-name collision)",
                         root.display()
                     ));
                 }
@@ -1068,10 +1070,10 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         });
     }
 
-    // ---- files the new topology no longer ships ----
+    // ---- files the new profile no longer ships ----
     // Ownership of a dropped file ends with this update: an unedited copy
     // (live bytes still match the recorded digest) is deleted outright
-    // because the topology no longer provides it, while an edited copy is
+    // because the profile no longer provides it, while an edited copy is
     // preserved on disk but released from ownership so a later remove
     // never deletes a user edit. Link drift on a still-owned path fails
     // closed above; already-missing files are only released, never
@@ -1151,8 +1153,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .get("installed")
         .map(state::decode_values)
         .unwrap_or_default();
-    // Config paths the profile precedence deliberately kept out of
-    // topology ownership. Recorded so a later merge update keeps
+    // Config paths the target-profile precedence deliberately kept out
+    // of package ownership. Recorded so a later merge update keeps
     // preserving the live profile value over the graft even though no
     // `installed` value exists for it, while remove keeps ignoring the
     // key entirely.
@@ -1177,20 +1179,20 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .and_then(|manifest| manifest.get("config_link_merge"))
         .and_then(Json::as_bool)
         .unwrap_or(false);
-    let topo_empty = topo_model.is_empty_map();
-    let mut topo_leafs: Vec<Vec<String>> = Vec::new();
-    value::leaf_paths(&topo_model, &mut Vec::new(), &mut topo_leafs);
-    let topo_leaf_set: BTreeSet<Vec<String>> = topo_leafs.iter().cloned().collect();
+    let package_empty = package_model.is_empty_map();
+    let mut package_leafs: Vec<Vec<String>> = Vec::new();
+    value::leaf_paths(&package_model, &mut Vec::new(), &mut package_leafs);
+    let package_leaf_set: BTreeSet<Vec<String>> = package_leafs.iter().cloned().collect();
 
     // Config keys another alias of this agent directory already owns are
     // off limits in every mode, even when the live value happens to
     // match: leaving them unrecorded here would let the sibling's remove
-    // restore or delete a key this topology still needs, and there is no
+    // restore or delete a key this profile still needs, and there is no
     // shared config ownership.
     if let Some((leaf, owner)) = cross_alias
         .config_installed
         .iter()
-        .find(|(parts, _)| topo_leaf_set.contains(*parts))
+        .find(|(parts, _)| package_leaf_set.contains(*parts))
     {
         return Err(CliError::Usage(format!(
             "refusing to install: config key '{}' is already managed by \
@@ -1204,7 +1206,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // `merged_bytes` replaces the active config; `candidate_action`
     // publishes or withdraws `config.yml.new` beside an untouched active
     // config; `planned_replace` swaps the active config for the verbatim
-    // topology bytes (with the replaced bytes kept as the manifest
+    // profile bytes (with the replaced bytes kept as the manifest
     // backup). At most one of the active-config changes is set.
     let mut merged_bytes: Option<Vec<u8>> = None;
     let mut planned_replace: Option<Vec<u8>> = None;
@@ -1216,12 +1218,13 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut config_created_by_run = false;
     // Candidate mode: an update refreshed an installer-created active
     // config (still byte-identical to the recorded creation bytes) with
-    // the changed topology config, instead of publishing a candidate.
+    // the changed profile config, instead of publishing a candidate.
     let mut config_refreshed_by_run = false;
     let mut dropped_leafs: Vec<Vec<String>> = Vec::new();
-    // Leafs the profile precedence keeps out of topology ownership (merge
-    // mode). They must not be recorded as topology-owned in the manifest:
-    // remove only restores what the topology owns, and claiming a
+    // Leafs the target-profile precedence keeps out of package
+    // ownership (merge mode). They must not be recorded as
+    // package-owned in the manifest:
+    // remove only restores what the package owns, and claiming a
     // profile-owned value would make remove treat the preserved
     // divergence as a user edit.
     let mut profile_preserved_leafs: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -1243,37 +1246,37 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
             if original_config.is_none() && existing_manifest.is_none() {
                 // Initial install: the active config is created from the
-                // topology config only when absent. Serialize the already
-                // migrated topology document — exactly like merge mode does
+                // profile config only when absent. Serialize the already
+                // migrated profile document — exactly like merge mode does
                 // for an absent config — so the first-install spellings are
                 // unambiguous YAML 1.2 (`true`, not `on`) and a reinstall
                 // recognizes the created config as up to date.
-                if !topo_empty {
-                    let doc = topo_doc
+                if !package_empty {
+                    let doc = package_doc
                         .as_ref()
-                        .expect("non-empty topology config parsed above");
+                        .expect("non-empty profile config parsed above");
                     merged_bytes = Some(doc.to_string().into_bytes());
                     config_created_by_run = true;
-                } else if let Some(raw) = &topo_config_raw {
-                    // An empty topology config still materializes an
+                } else if let Some(raw) = &package_config_raw {
+                    // An empty profile config still materializes an
                     // empty active file.
                     merged_bytes = Some(raw.clone());
                     config_created_by_run = true;
                 }
             } else {
                 // An existing active config is never modified. A deleted
-                // active config is not recreated; the topology version is
+                // active config is not recreated; the profile version is
                 // published beside it instead.
                 let recorded = existing_candidate_hash;
                 // Read through the pinned agent root: a swapped candidate
                 // path is observed as a changed file, never followed.
                 let live = symlinks::read_pinned(&roots, &candidate_path)?;
                 let live_hash = live.as_ref().map(|bytes| fsx::sha256_hex(bytes));
-                match (recorded, topo_config_raw.clone()) {
+                match (recorded, package_config_raw.clone()) {
                     (None, planned) => {
                         if live.is_some() {
                             return Err(CliError::Usage(format!(
-                                "refusing to install: '{}' already exists and is not owned by this topology; remove it or rerun with --config-merge/--config-replace",
+                                "refusing to install: '{}' already exists and is not owned by this profile; remove it or rerun with --config-merge/--config-replace",
                                 candidate_path.display()
                             )));
                         }
@@ -1281,7 +1284,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             // An active config the installer created and
                             // the user has not since edited is owned by
                             // the installer, not the user: a changed
-                            // topology config refreshes it in place, so a
+                            // profile config refreshes it in place, so a
                             // config-only source drift stays updatable
                             // with a plain update. Only a divergence from
                             // the recorded creation bytes proves a user
@@ -1307,13 +1310,13 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                                     }
                                     // Manifests predating the recorded
                                     // baseline fall back to the current
-                                    // topology serialization — the same
+                                    // profile serialization — the same
                                     // reinstall no-op check as before the
                                     // baseline existed.
                                     (None, Some(live)) => {
-                                        !topo_empty
+                                        !package_empty
                                             && Some(live.as_slice())
-                                                == topo_doc
+                                                == package_doc
                                                     .as_ref()
                                                     .map(|doc| doc.to_string().into_bytes())
                                                     .as_deref()
@@ -1323,13 +1326,13 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             if created_config_unedited {
                                 // Serialize exactly like the creation
                                 // branch (migrated document, not the raw
-                                // bytes) so an unchanged topology config
+                                // bytes) so an unchanged profile config
                                 // still hashes to the live file and the
                                 // run stays a no-op.
-                                let refreshed: Vec<u8> = if !topo_empty {
-                                    topo_doc
+                                let refreshed: Vec<u8> = if !package_empty {
+                                    package_doc
                                         .as_ref()
-                                        .expect("non-empty topology config parsed above")
+                                        .expect("non-empty profile config parsed above")
                                         .to_string()
                                         .into_bytes()
                                 } else {
@@ -1356,7 +1359,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             candidate_action = Some(CandidateAction::Delete);
                         } else if live.is_some() {
                             return Err(CliError::Usage(format!(
-                                "refusing to install: '{}' was modified outside this topology's updates; refusing to overwrite it",
+                                "refusing to install: '{}' was modified outside this profile's updates; refusing to overwrite it",
                                 candidate_path.display()
                             )));
                         }
@@ -1368,7 +1371,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                                 candidate_action = Some(CandidateAction::Publish(bytes));
                             } else {
                                 // Unchanged owned candidate, unchanged
-                                // topology config: no action, but the
+                                // profile config: no action, but the
                                 // recorded hash must survive in the
                                 // manifest so later runs keep recognizing
                                 // the candidate as installer-owned.
@@ -1378,7 +1381,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             candidate_action = Some(CandidateAction::Publish(bytes));
                         } else {
                             return Err(CliError::Usage(format!(
-                                "refusing to install: '{}' was modified outside this topology's updates; refusing to overwrite it",
+                                "refusing to install: '{}' was modified outside this profile's updates; refusing to overwrite it",
                                 candidate_path.display()
                             )));
                         }
@@ -1388,13 +1391,13 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         }
         ConfigMode::Replace => {
             // Full replacement of the active config with the verbatim
-            // topology bytes; the replaced bytes are kept in the manifest
+            // profile bytes; the replaced bytes are kept in the manifest
             // so remove can restore them (only while the active config
             // still matches the recorded replacement).
-            if let Some(raw) = &topo_config_raw {
+            if let Some(raw) = &package_config_raw {
                 // Replace swaps the whole active config, so a config key
                 // a sibling alias owns — even one disjoint from this
-                // topology's config — is overwritten or removed. Fail
+                // profile's config — is overwritten or removed. Fail
                 // closed before planning the replacement; merge mode is
                 // the way to share a config between aliases.
                 refuse_replace_over_sibling_ownership(&cross_alias, &agent_dir)?;
@@ -1406,7 +1409,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
         }
         ConfigMode::Merge { precedence } => {
-            // Leaves the previous install recorded but the new topology
+            // Leaves the previous install recorded but the new profile
             // no longer ships are reconciled with the same edit-
             // preservation rules remove uses: a value still equal to the
             // recorded installed value is restored to the user's prior
@@ -1416,7 +1419,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let mut dropped_restore: Vec<(Vec<String>, Value)> = Vec::new();
             let mut dropped_delete: Vec<Vec<String>> = Vec::new();
             for parts in existing_installed_values.keys() {
-                if topo_leaf_set.contains(parts) {
+                if package_leaf_set.contains(parts) {
                     continue;
                 }
                 dropped_leafs.push(parts.clone());
@@ -1432,21 +1435,22 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 }
             }
 
-            // Leaves the new topology still owns whose live value
+            // Leaves the new profile still owns whose live value
             // diverged from what the previous install recorded are user
             // edits: the graft must not overwrite them. Each is written
             // back over the merged result with the same restore helper
-            // remove uses. The manifest keeps recording the topology's
+            // remove uses. The manifest keeps recording the profile's
             // value as `installed`, so the divergence stays visible to
             // remove and to future updates, and `prior` stays the
             // pre-install snapshot.
             let mut preserved_values: Vec<(Vec<String>, Value)> = Vec::new();
-            for parts in &topo_leafs {
+            for parts in &package_leafs {
                 let old = match existing_installed_values.get(parts) {
                     Some(old_installed) => old_installed.clone().unwrap_or(Value::Null),
-                    // Profile-owned paths stay preserved like an edit even
+                    // Target-profile-owned paths stay preserved like an
+                    // edit even
                     // though no `installed` value was ever recorded for
-                    // them; a path the topology newly claims keeps the
+                    // them; a path the package newly claims keeps the
                     // normal first-install graft semantics.
                     None if existing_profile_preserved.contains(parts) => Value::Null,
                     None => continue, // newly owned path: first-install graft semantics
@@ -1455,23 +1459,24 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     continue; // absent live value: normal graft semantics
                 };
                 if live == &old {
-                    continue; // unedited: the graft applies the topology update
+                    continue; // unedited: the graft applies the profile update
                 }
-                if Some(live) == value::resolve_path(&topo_model, parts) {
+                if Some(live) == value::resolve_path(&package_model, parts) {
                     continue; // already matches the new source: graft is a no-op
                 }
                 preserved_values.push((parts.clone(), live.clone()));
             }
-            if matches!(precedence, MergePrecedence::Profile)
+            if matches!(precedence, MergePrecedence::TargetProfile)
                 && original_config.is_some()
-                && !topo_empty
+                && !package_empty
                 && (existing_manifest.is_none()
                     || (config_identity.is_some() && !existing_link_merge))
             {
-                // Under profile precedence the profile keeps winning over
-                // the topology graft wherever the profile already carries a
+                // Under target-profile precedence the target profile
+                // keeps winning over the package graft wherever the
+                // profile already carries a
                 // value: on first install, and for an active config adopted
-                // behind a main->profile link this run. The topology's
+                // behind a main->profile link this run. The package's
                 // ownership was recorded for a plain agent config and does
                 // not extend to the profile's own data, so only keys the
                 // profile does not carry are adopted from the graft. A
@@ -1479,11 +1484,11 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 // `config_link_merge` marker (candidate mode records link
                 // identities too) has no merge history behind it, so it
                 // adopts exactly like a newly appeared link.
-                for parts in &topo_leafs {
+                for parts in &package_leafs {
                     let Some(live) = value::resolve_path(&user_model, parts) else {
                         continue;
                     };
-                    if Some(live) != value::resolve_path(&topo_model, parts) {
+                    if Some(live) != value::resolve_path(&package_model, parts) {
                         preserved_values.push((parts.clone(), live.clone()));
                         profile_preserved_leafs.insert(parts.clone());
                     }
@@ -1491,10 +1496,10 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
 
             // The reconciliation splices into the user document before
-            // the graft: any path the new topology still owns is
+            // the graft: any path the new profile still owns is
             // (re)written by the merge afterwards, never deleted by the
             // restore.
-            if original_config.is_some() && (!topo_empty || !dropped_leafs.is_empty()) {
+            if original_config.is_some() && (!package_empty || !dropped_leafs.is_empty()) {
                 let user_doc = user_doc.as_ref().expect("original config parsed");
                 if !dropped_leafs.is_empty() {
                     // Predict the result tree so mappings emptied by the
@@ -1541,9 +1546,11 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 // reconciliation/preserved lists are necessarily empty
                 // here — the returned text is authoritative.
                 let mut merge_replacement: Option<String> = None;
-                if !topo_empty {
+                if !package_empty {
                     let merged_text = yamlwork::merge_config(
-                        topo_doc.as_ref().expect("non-empty topology config parsed"),
+                        package_doc
+                            .as_ref()
+                            .expect("non-empty profile config parsed"),
                         user_doc,
                         &user_model,
                     )?;
@@ -1561,13 +1568,15 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if merged.as_bytes() != original_config.as_deref().unwrap_or_default() {
                     merged_bytes = Some(merged.into_bytes());
                 }
-            } else if !topo_empty && original_config.is_none() {
-                // Serialize the already-migrated topology document: the
+            } else if !package_empty && original_config.is_none() {
+                // Serialize the already-migrated profile document: the
                 // first install then uses unambiguous 1.2 spellings
                 // (`true`, not `on`), so reinstalling merges
                 // byte-identical content and stays a no-op instead of
                 // rewriting the config and creating a second backup.
-                let doc = topo_doc.as_ref().expect("non-empty topology config parsed");
+                let doc = package_doc
+                    .as_ref()
+                    .expect("non-empty profile config parsed");
                 merged_bytes = Some(doc.to_string().into_bytes());
             }
         }
@@ -1587,12 +1596,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .and_then(Json::as_object)
         .cloned()
         .unwrap_or_default();
-    // Ownership of files the new topology no longer ships ends with this
+    // Ownership of files the new profile no longer ships ends with this
     // update: the entries leave the manifest (the on-disk reconciliation
     // above decided whether each file is deleted or a user edit released).
     file_entries.retain(|rel, _| agent_sources.contains_key(rel));
     skill_file_entries.retain(|rel, _| skill_sources.contains_key(rel));
-    // Files adopted behind pre-existing main->topology links have no
+    // Files adopted behind pre-existing main->profile links have no
     // entry yet: seed the model with their live digest (which matched
     // the source at adoption) so the planning below treats them as
     // owned — writing through the link while the bytes stay unedited,
@@ -1622,15 +1631,15 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
             // A pre-existing unowned file was already refused during
             // collision detection; fail closed rather than ever write a
-            // file this topology does not own.
+            // file this profile does not own.
             (None, Some(_)) => {
                 return Err(CliError::Usage(format!(
                     "refusing to install: {rel} exists and is not owned by \
-                     this topology (unowned file-name collision)"
+                     this profile (unowned file-name collision)"
                 )));
             }
             // Owned and unedited since install: rewrite only when the
-            // topology itself changed the content. The new digest enters
+            // profile itself changed the content. The new digest enters
             // the manifest model here (not only during apply) so a
             // file-only change marks the manifest changed — the dry-run
             // report and the up-to-date check both depend on it.
@@ -1680,7 +1689,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             (None, Some(_)) => {
                 return Err(CliError::Usage(format!(
                     "refusing to install: skills/{rel} exists and is not \
-                     owned by this topology (unowned file-name collision)"
+                     owned by this profile (unowned file-name collision)"
                 )));
             }
             (Some(recorded), Some(current_hash)) if recorded == current_hash => {
@@ -1706,7 +1715,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
 
     // ---- manifest bookkeeping ----
-    // Merge mode records the topology's installed values (divergences
+    // Merge mode records the profile's installed values (divergences
     // stay visible to remove and future updates) and the user's prior
     // values for every owned leaf. Candidate and replace modes do not
     // reconcile the active config key by key: candidate mode records
@@ -1719,20 +1728,20 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut installed_values: BTreeMap<Vec<String>, Option<Value>> = BTreeMap::new();
     match &opts.config_mode {
         ConfigMode::Merge { .. } => {
-            for parts in &topo_leafs {
+            for parts in &package_leafs {
                 // A divergence deliberately preserved as the profile's own
-                // value is not adopted from the topology: the manifest
-                // must not claim topology ownership, or remove would
+                // value is not adopted from the package: the manifest
+                // must not claim package ownership, or remove would
                 // classify the preserved value as a user edit of a
-                // topology-owned key and keep the manifest alive. The
+                // package-owned key and keep the manifest alive. The
                 // exclusion carries forward across updates for paths a
-                // previous profile-precedence merge recorded.
+                // previous target-profile-precedence merge recorded.
                 if profile_preserved_leafs.contains(parts)
                     || existing_profile_preserved.contains(parts)
                 {
                     continue;
                 }
-                let installed = value::resolve_path(&topo_model, parts).cloned();
+                let installed = value::resolve_path(&package_model, parts).cloned();
                 if !installed_values.contains_key(parts) {
                     installed_values.insert(parts.clone(), installed);
                 }
@@ -1740,7 +1749,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     .entry(parts.clone())
                     .or_insert_with(|| value::resolve_path(&user_model, parts).cloned());
             }
-            // Leaves dropped by the new topology leave the metadata
+            // Leaves dropped by the new profile leave the metadata
             // entirely: each was either restored to the user's prior
             // value or released from ownership above, so a later remove
             // must not act on them.
@@ -1752,12 +1761,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             if config_created_by_run || config_refreshed_by_run {
                 // A run that creates or refreshes the installer-created
                 // active config owns its full content: record the current
-                // topology values so remove and later updates treat the
+                // profile values so remove and later updates treat the
                 // file consistently.
-                for parts in &topo_leafs {
+                for parts in &package_leafs {
                     installed_values.insert(
                         parts.clone(),
-                        value::resolve_path(&topo_model, parts).cloned(),
+                        value::resolve_path(&package_model, parts).cloned(),
                     );
                     prior_values.entry(parts.clone()).or_insert(None);
                 }
@@ -1797,7 +1806,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
 
     // The config file is "installer-created" when this install writes it
     // over an absent file, or when a previous install already recorded it
-    // as such: remove deletes the file outright once the topology-owned
+    // as such: remove deletes the file outright once the profile-owned
     // keys are gone, instead of leaving an empty config behind.
     let config_created = existing_manifest
         .as_ref()
@@ -1807,8 +1816,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         || config_created_by_run;
     let mut manifest = json!({
         "version": state::MANIFEST_VERSION,
-        "topology": meta_name,
-        "topology_version": meta_version,
+        "profile": meta_name,
+        "profile_version": meta_version,
         "files": Json::Object(file_entries),
         "created_dirs": Json::Array(existing_dirs.iter().map(|d| Json::String(d.clone())).collect()),
         "config_created": Json::Bool(config_created),
@@ -1835,10 +1844,10 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         manifest["config_created_sha256"] = recorded.clone();
     }
     if !profile_preserved_leafs.is_empty() || !existing_profile_preserved.is_empty() {
-        // Profile-owned config paths stay unowned for the life of the
-        // installation (or until the topology drops the leaf): later
+        // Target-profile-owned config paths stay unowned for the life of
+        // the installation (or until the package drops the leaf): later
         // merge updates keep preserving them, and remove never treats
-        // them as topology-owned.
+        // them as package-owned.
         let mut preserved_paths: Vec<&Vec<String>> = profile_preserved_leafs
             .iter()
             .chain(existing_profile_preserved.iter())
@@ -1880,7 +1889,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         manifest["config_link_merge"] = Json::Bool(true);
     }
     if !preexisting_files.is_empty() {
-        // Flag only files the topology still ships: a dropped pre-existing
+        // Flag only files the profile still ships: a dropped pre-existing
         // file is released unowned, and the flag must not outlive the
         // ownership entry.
         let flagged: Vec<Json> = preexisting_files
@@ -1952,8 +1961,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         && !manifest_changed
     {
         out.push(format!(
-            "topology '{}' is already up to date in {}",
-            opts.topology,
+            "profile '{}' is already up to date in {}",
+            opts.profile,
             agent_dir.display()
         ));
         push_preservation_notes(
@@ -1970,7 +1979,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     if opts.dry_run {
         out.push(format!(
             "dry-run: installing '{}' into {}",
-            opts.topology,
+            opts.profile,
             agent_dir.display()
         ));
         for rel in updates.keys() {
@@ -1988,12 +1997,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             // `owned_resolved`, keyed by the ownership manifest.
             match owned_resolved.get(rel) {
                 Some(resolved) if resolved != &agent_dir.join(rel) => out.push(format!(
-                    "  would remove: {rel} (dropped from the new topology; \
+                    "  would remove: {rel} (dropped from the new profile; \
                      through profile link -> {})",
                     resolved.display()
                 )),
                 _ => out.push(format!(
-                    "  would remove: {rel} (dropped from the new topology)"
+                    "  would remove: {rel} (dropped from the new profile)"
                 )),
             }
         }
@@ -2004,7 +2013,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
             for rel in skill_deletions.keys() {
                 out.push(format!(
-                    "  would remove: skills/{rel} (dropped from the new topology)"
+                    "  would remove: skills/{rel} (dropped from the new profile)"
                 ));
             }
         }
@@ -2024,7 +2033,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 yamlwork::CONFIG_NAME
             )),
             Some(CandidateAction::Delete) => out.push(format!(
-                "  would remove: {CONFIG_NEW_NAME} (topology no longer ships a config)"
+                "  would remove: {CONFIG_NEW_NAME} (profile no longer ships a config)"
             )),
             None => {}
         }
@@ -2188,7 +2197,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     if rel == yamlwork::CONFIG_NAME {
                         // The config backup rolls back at the resolved
                         // target: writing at the visible path would
-                        // replace a main->topology symlink with a regular
+                        // replace a main->profile symlink with a regular
                         // file.
                         config_target.clone()
                     } else {
@@ -2345,8 +2354,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
 
     out.push(format!(
-        "installed topology '{}' into {}",
-        opts.topology,
+        "installed profile '{}' into {}",
+        opts.profile,
         agent_dir.display()
     ));
     match &candidate_action {
@@ -2361,7 +2370,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
     if planned_replace.is_some() {
         out.push(format!(
-            "replaced {} with the topology config; the previous config is \
+            "replaced {} with the profile config; the previous config is \
              retained in the ownership manifest as a backup",
             yamlwork::CONFIG_NAME
         ));
@@ -2417,7 +2426,7 @@ fn manifest_string(manifest: &Option<Json>, field: &str, rel: &str) -> Option<St
         .map(str::to_string)
 }
 
-/// Surface owned targets whose live state diverged from the topology and
+/// Surface owned targets whose live state diverged from the profile and
 /// was therefore left untouched: user edits (kept on disk) and user
 /// deletions (not recreated). These lines are informational — no write,
 /// backup, or manifest entry was produced for them.
@@ -2476,7 +2485,7 @@ struct ApplyCtx<'a> {
     skills_root: Option<&'a Path>,
     config_path: &'a Path,
     /// Resolved active-config target: the plain agent-dir config path, or
-    /// the profile-visible file behind a supported main->topology link.
+    /// the profile-visible file behind a supported main->profile link.
     /// All config mutations go here so the visible symlink is never
     /// replaced with a regular file.
     config_target: &'a Path,
@@ -2485,7 +2494,7 @@ struct ApplyCtx<'a> {
     /// config existed and a merge or replacement will overwrite it.
     config_backup_index: Option<usize>,
     original_hash: Option<String>,
-    /// Planned active-config bytes (merge result or verbatim topology
+    /// Planned active-config bytes (merge result or verbatim profile
     /// replacement); replaces the live config when set.
     planned_config: Option<&'a [u8]>,
     /// Planned candidate publication change, when candidate mode ran.
@@ -2497,7 +2506,7 @@ struct ApplyCtx<'a> {
     /// agent-dir path, or the target behind a recorded profile link).
     agent_resolved: &'a BTreeMap<String, PathBuf>,
     /// Resolved target per still-owned agent relative path, including
-    /// files the new topology dropped (used by deletions).
+    /// files the new profile dropped (used by deletions).
     owned_resolved: &'a BTreeMap<String, PathBuf>,
     updates: &'a BTreeMap<String, Vec<u8>>,
     skill_updates: &'a BTreeMap<String, Vec<u8>>,
@@ -2505,7 +2514,7 @@ struct ApplyCtx<'a> {
     /// collision planning and reused for the transaction record.
     current_hashes: &'a BTreeMap<String, String>,
     current_skill_hashes: &'a BTreeMap<String, String>,
-    /// Topology source digests, computed once and reused for the manifest
+    /// Profile package source digests, computed once and reused for the manifest
     /// entries of written files.
     agent_source_hashes: &'a BTreeMap<String, String>,
     skill_source_hashes: &'a BTreeMap<String, String>,
@@ -2513,7 +2522,7 @@ struct ApplyCtx<'a> {
     /// stored once.
     agent_backup_data: &'a BTreeMap<String, usize>,
     skill_backup_data: &'a BTreeMap<String, usize>,
-    /// Files the new topology dropped whose live bytes still match the
+    /// Files the new profile dropped whose live bytes still match the
     /// recorded digest, to be deleted during apply (rel → digest, used
     /// for the just-before-delete re-verification).
     agent_deletions: &'a BTreeMap<String, String>,
@@ -2619,7 +2628,7 @@ fn open_skills_pin(root: &Path) -> Result<Option<RootFd>, CliError> {
     match RootFd::open_strict_root(root).map_err(|err| io_err(root, err))? {
         crate::anchored::StrictRoot::Pinned(pin) => Ok(Some(pin)),
         crate::anchored::StrictRoot::Absent => Ok(None),
-        crate::anchored::StrictRoot::Symlink => Err(CliError::Topology(format!(
+        crate::anchored::StrictRoot::Symlink => Err(CliError::Profile(format!(
             "refusing to continue: the skills root '{}' is a symlink",
             root.display()
         ))),
@@ -2698,7 +2707,7 @@ fn write_target(
         Some((pin, sub)) => pin
             .write_atomic(&sub, data, mode)
             .map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: '{}' is outside every pinned root",
             target.display()
         ))),
@@ -2710,7 +2719,7 @@ fn write_target(
 fn remove_target(roots: &Roots, target: &Path) -> Result<(), CliError> {
     match pin_for_target(roots, target) {
         Some((pin, sub)) => pin.remove_file(&sub).map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: '{}' is outside every pinned root",
             target.display()
         ))),
@@ -2759,7 +2768,7 @@ fn write_under(
         Some(pin) => pin
             .write_atomic(rel, data, mode)
             .map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: the skills root for '{}' is not pinned",
             target.display()
         ))),
@@ -2771,7 +2780,7 @@ fn write_under(
 fn remove_under(pin: Option<&RootFd>, rel: &str, target: &Path) -> Result<(), CliError> {
     match pin {
         Some(pin) => pin.remove_file(rel).map_err(|err| io_err(target, err)),
-        None => Err(CliError::Topology(format!(
+        None => Err(CliError::Profile(format!(
             "refusing to continue: the skills root for '{}' is not pinned",
             target.display()
         ))),
@@ -2902,7 +2911,7 @@ fn apply(ctx: &mut ApplyCtx<'_>) -> Result<(), CliError> {
     };
     for (rel, data) in ctx.updates {
         // The resolved target is the profile-visible path when the file
-        // ships behind a recorded main->topology link.
+        // ships behind a recorded main->profile link.
         let target = ctx
             .agent_resolved
             .get(rel)
@@ -2941,7 +2950,7 @@ fn apply(ctx: &mut ApplyCtx<'_>) -> Result<(), CliError> {
                 Json::String(ctx.agent_source_hashes[rel].clone()),
             );
     }
-    // Delete files the new topology dropped; re-verify the exact installed
+    // Delete files the new profile dropped; re-verify the exact installed
     // bytes just before removing so a concurrent edit aborts instead of
     // being destroyed.
     for (rel, recorded) in ctx.agent_deletions {
@@ -3271,22 +3280,19 @@ mod tests {
         let original_config = b"setting: old\n";
         std::fs::write(&config_path, original_config).expect("failed to seed active config");
 
-        let topology_root = temp.0.join("source");
-        let topology_dir = topology_root.join("topologies").join(profile_name);
-        let topology_agent = topology_dir.join("agent");
-        std::fs::create_dir_all(&topology_agent).expect("failed to create topology fixture");
+        let profile_root = temp.0.join("source");
+        let profile_dir = profile_root.join("profiles").join(profile_name);
+        let profile_agent = profile_dir.join("agent");
+        std::fs::create_dir_all(&profile_agent).expect("failed to create profile fixture");
         std::fs::write(
-            topology_dir.join("topology.yml"),
+            profile_dir.join("config.yml"),
             format!(
                 "name: {profile_name}\nversion: 1.0.0\ndescription: rollback fixture\ninstallable: true\n"
             ),
         )
-        .expect("failed to write topology metadata");
-        std::fs::write(
-            topology_agent.join(yamlwork::CONFIG_NAME),
-            b"setting: new\n",
-        )
-        .expect("failed to write changed topology config");
+        .expect("failed to write profile metadata");
+        std::fs::write(profile_agent.join(yamlwork::CONFIG_NAME), b"setting: new\n")
+            .expect("failed to write changed profile config");
 
         let state_home = temp.0.join("state");
         let identity = symlinks::LinkIdentity {
@@ -3297,8 +3303,8 @@ mod tests {
         };
         let existing_manifest = json!({
             "version": state::MANIFEST_VERSION,
-            "topology": profile_name,
-            "topology_version": "1.0.0",
+            "profile": profile_name,
+            "profile_version": "1.0.0",
             "files": {
                 yamlwork::CONFIG_NAME: fsx::sha256_hex(original_config),
                 "sessions/dropped.md": fsx::sha256_hex(dropped_bytes),
@@ -3310,7 +3316,7 @@ mod tests {
             },
         });
         state::with_state_home_for_test(&state_home, || {
-            let manifest_path = state::manifest_path(&agent_dir, &topology_root)
+            let manifest_path = state::manifest_path(&agent_dir, &profile_root)
                 .expect("failed to resolve manifest");
             std::fs::create_dir_all(manifest_path.parent().expect("manifest path has no parent"))
                 .expect("failed to create state directory");
@@ -3323,9 +3329,9 @@ mod tests {
 
         let agent_dir_arg = agent_dir.to_str().expect("agent path is not UTF-8");
         let options = InstallOptions {
-            topology: profile_name,
-            topology_root: &topology_root,
-            state_anchor: &topology_root,
+            profile: profile_name,
+            profile_root: &profile_root,
+            state_anchor: &profile_root,
             agent_dir: Some(agent_dir_arg),
             skills_dir: None,
             dry_run: false,

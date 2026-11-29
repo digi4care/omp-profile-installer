@@ -36,9 +36,9 @@ pub const DEFAULT_PROFILE: &str = "default";
 pub struct ManagedInstall {
     /// Stable registry install ID for the install.
     pub install_id: String,
-    /// Installed topology name.
-    pub topology: String,
-    /// Where the topology source came from.
+    /// Installed profile package name.
+    pub profile: String,
+    /// Where the profile source came from.
     pub source: SourceSpec,
 }
 
@@ -111,14 +111,14 @@ fn merge_registry(
         let agent_dir = fsx::resolve_loose(&entry.agent_dir);
         let install = ManagedInstall {
             install_id: install_id.clone(),
-            topology: entry.topology.clone(),
+            profile: entry.profile.clone(),
             source: entry.source.clone(),
         };
         match by_agent_dir.get(&agent_dir) {
             Some(&index) => discovered[index].managed.push(install),
             None => {
                 let mut profile =
-                    DiscoveredProfile::new(entry.profile.clone(), agent_dir.clone(), false);
+                    DiscoveredProfile::new(entry.target_profile.clone(), agent_dir.clone(), false);
                 profile.exists = probe_real_dir(&profile.agent_dir)?.is_some();
                 profile.managed.push(install);
                 by_agent_dir.insert(agent_dir, discovered.len());
@@ -148,7 +148,7 @@ fn merge_registry(
 /// `profiles` root, or `agent` dir is skipped, never followed or
 /// traversed. Registry-managed agent dirs not found in that tree are
 /// appended with their recorded profile name (if any) and managed
-/// install-ID/topology/source metadata. Entries sort by profile name (unnamed
+/// install-ID/profile/source metadata. Entries sort by profile name (unnamed
 /// entries first), then by agent directory. I/O failures other than
 /// `NotFound` are actionable errors naming the offending path.
 ///
@@ -273,7 +273,7 @@ fn omp_config_path(profile: Option<&str>) -> Result<PathBuf, CliError> {
 }
 
 /// Run `omp --profile NAME --alias ALIAS` so the real omp creates the
-/// shell alias inside its own profile, after a topology install has been
+/// shell alias inside its own profile, after a profile install has been
 /// registered. No shell is involved: the invocation is a plain argv
 /// array, matching [`omp_config_path`]. stdout/stderr are captured and
 /// never leak into installer output (in particular not into JSON mode);
@@ -441,7 +441,7 @@ pub fn active_profile_name() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetOrigin {
     /// Explicit `--profile NAME`, resolved via `omp --profile NAME config path`.
-    ExplicitProfile,
+    ExplicitTargetProfile,
     /// Explicit `--agent-dir PATH`; the profile is unknown.
     AgentDirOverride,
     /// Ambient default from `omp config path`; `profile` holds the
@@ -458,7 +458,7 @@ pub struct ResolvedTarget {
     /// Profile name when known: the explicit `--profile`, or the
     /// environment-inferred name for the ambient target (`None` for an
     /// explicit `--agent-dir`).
-    pub profile: Option<String>,
+    pub target_profile: Option<String>,
     /// How the target was selected.
     pub origin: TargetOrigin,
 }
@@ -466,7 +466,7 @@ pub struct ResolvedTarget {
 /// Mutually exclusive CLI target selectors.
 pub struct TargetOptions<'a> {
     /// Explicit `--profile NAME`.
-    pub profile: Option<&'a str>,
+    pub target_profile: Option<&'a str>,
     /// Explicit `--agent-dir PATH`.
     pub agent_dir: Option<&'a str>,
 }
@@ -497,12 +497,12 @@ fn resolve_target_inner(
     opts: &TargetOptions<'_>,
     allow_create: bool,
 ) -> Result<ResolvedTarget, CliError> {
-    if opts.profile.is_some() && opts.agent_dir.is_some() {
+    if opts.target_profile.is_some() && opts.agent_dir.is_some() {
         return Err(CliError::Usage(
             "--profile and --agent-dir are mutually exclusive; pass only one".to_string(),
         ));
     }
-    if let Some(name) = opts.profile {
+    if let Some(name) = opts.target_profile {
         validate_profile_name(name)?;
         let agent_dir = if allow_create {
             omp_config_path(Some(name))?
@@ -511,14 +511,14 @@ fn resolve_target_inner(
         };
         return Ok(ResolvedTarget {
             agent_dir,
-            profile: Some(name.to_string()),
-            origin: TargetOrigin::ExplicitProfile,
+            target_profile: Some(name.to_string()),
+            origin: TargetOrigin::ExplicitTargetProfile,
         });
     }
     if let Some(raw) = opts.agent_dir {
         return Ok(ResolvedTarget {
             agent_dir: fsx::resolve_loose(&fsx::expanduser(Path::new(raw))),
-            profile: None,
+            target_profile: None,
             origin: TargetOrigin::AgentDirOverride,
         });
     }
@@ -529,7 +529,7 @@ fn resolve_target_inner(
     };
     Ok(ResolvedTarget {
         agent_dir,
-        profile: Some(active_profile_name()),
+        target_profile: Some(active_profile_name()),
         origin: TargetOrigin::Ambient,
     })
 }

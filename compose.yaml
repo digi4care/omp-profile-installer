@@ -6,14 +6,14 @@
 services:
   rust:
     build: .
-    image: omp-topology-rust-dev
+    image: omp-profile-rust-dev
     init: true
     working_dir: /workspace
     command: sleep infinity
     environment:
       # Tells scripts/rust-gates.sh it is already inside the toolchain
       # container, so it runs cargo directly instead of nested Docker.
-      OMP_TOPOLOGY_RUST_CONTAINER: "1"
+      OMP_PROFILE_RUST_CONTAINER: "1"
       # Caches live on named volumes; the image's cargo/rustup binaries in
       # /usr/local stay on PATH untouched.
       CARGO_HOME: /cache/cargo
@@ -27,6 +27,6 @@ volumes:
   # Fixed names so `up` after `down` (or from another checkout path) reuses
   # the same caches instead of creating per-project copies.
   cargo-home:
-    name: omp-topology-cargo-home
+    name: omp-profile-cargo-home
   cargo-target:
-    name: omp-topology-cargo-target
+    name: omp-profile-cargo-target

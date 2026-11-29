@@ -32,7 +32,7 @@ impl TestDir {
             .expect("system clock is before UNIX epoch")
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("omp-topology-cli-{}-{unique}", std::process::id()));
+            std::env::temp_dir().join(format!("omp-profile-cli-{}-{unique}", std::process::id()));
         fs::create_dir_all(&path).expect("failed to create isolated test directory");
         Self(path)
     }
@@ -103,7 +103,7 @@ fn help_shows_description_and_version_option() {
 
     let stdout = String::from_utf8(output.stdout).expect("--help output was not UTF-8");
     assert!(
-        stdout.contains("Install and manage OMP topology profiles"),
+        stdout.contains("Install and manage OMP profiles"),
         "--help omitted the command description: {stdout}"
     );
     assert!(
@@ -150,20 +150,70 @@ fn cli_rejects_legacy_update_alias_before_state_or_target_access() {
 }
 
 #[test]
+fn cli_rejects_retired_topology_flags_before_state_or_target_access() {
+    let temp = TestDir::new();
+    let default_agent_dir = temp.0.join("default-agent");
+    let blocked_state_home = temp.0.join("blocked-state-home");
+    let state_sentinel = b"state access must not happen\n";
+    fs::write(&blocked_state_home, state_sentinel).expect("failed to block state home");
+
+    for args in [
+        vec!["install", "-t", "sample-profile", "--source", "github:o/r"],
+        vec![
+            "install",
+            "--topology",
+            "sample-profile",
+            "--source",
+            "github:o/r",
+        ],
+        vec!["remove", "-t", "sample-profile"],
+        vec!["remove", "--topology", "sample-profile"],
+    ] {
+        let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
+        command.args(&args);
+        command.env("XDG_STATE_HOME", &blocked_state_home);
+        temp.configure_fake_omp(&mut command, &default_agent_dir, true);
+
+        let output = command.output().expect("failed to execute omp-profile");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "retired topology flag {args:?} did not return clap exit 2: {output:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Usage:")
+                && stderr.contains("unexpected argument")
+                && (stderr.contains("--topology") || stderr.contains("-t")),
+            "retired topology flag {args:?} was not rejected as an unknown clap argument:\n{stderr}"
+        );
+        assert_eq!(
+            fs::read(&blocked_state_home).expect("blocked state sentinel disappeared"),
+            state_sentinel,
+            "retired topology flag {args:?} accessed or mutated the blocked state path"
+        );
+        assert!(
+            !default_agent_dir.exists(),
+            "retired topology flag {args:?} resolved or created the target before rejection"
+        );
+    }
+}
+
+#[test]
 fn cli_guidance_install_help_documents_shell_alias_profile_requirement() {
     let output = run_cli(&["install", "--help"]);
     assert!(output.status.success(), "install --help failed: {output:?}");
     let stdout = String::from_utf8(output.stdout).expect("help output was not UTF-8");
     let lower = stdout.to_ascii_lowercase();
     assert!(
-        lower.contains("requires --profile")
+        lower.contains("requires --target-profile")
             && lower.contains("shell alias is independent of the registry install id")
             && lower.contains("never influences install selection"),
         "install help did not document the shell-alias requirements and independent install ID:\n{stdout}"
     );
     assert!(
-        stdout.contains("--profile") && stdout.contains("--agent-dir"),
-        "install help omitted --profile or --agent-dir target guidance:\n{stdout}"
+        stdout.contains("--target-profile") && stdout.contains("--agent-dir"),
+        "install help omitted --target-profile or --agent-dir target guidance:\n{stdout}"
     );
 }
 
@@ -209,11 +259,11 @@ fn install_dry_run_reports_shell_alias_without_creating_it() {
     let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
     command.args([
         "install",
-        "--topology",
+        "--profile",
         "omp-profile-example",
         "--source",
         "omp-profile-example/profile",
-        "--profile",
+        "--target-profile",
         "demo",
         "--alias",
         "demo-alias",
@@ -297,7 +347,7 @@ fn status_does_not_create_missing_profile_directory() {
     let temp = TestDir::new();
     let profile_agent = temp.0.join("home/.omp/profiles/regression/agent");
     let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
-    command.args(["status", "--profile", "regression", "--json"]);
+    command.args(["status", "--target-profile", "regression", "--json"]);
     temp.configure_fake_omp(&mut command, &profile_agent, true);
 
     let output = command.output().expect("failed to execute omp-profile");
@@ -315,9 +365,9 @@ fn remove_dry_run_does_not_create_missing_profile_directory() {
     let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
     command.args([
         "remove",
-        "--topology",
-        "digital-product-studio",
         "--profile",
+        "digital-product-studio",
+        "--target-profile",
         "regression",
         "--dry-run",
     ]);
@@ -436,12 +486,12 @@ fn hidden_completion_preserves_newline_agent_dir_candidate_bytes() {
     );
 }
 
-fn write_cli_fixture_topology(source_root: &Path) {
-    let topology = source_root.join("topologies/cli-contract-fixture");
-    let agent_root = topology.join("agent");
-    fs::create_dir_all(agent_root.join("skills")).expect("failed to create fixture topology");
+fn write_cli_fixture_profile(source_root: &Path) {
+    let profile = source_root.join("profiles/cli-contract-fixture");
+    let agent_root = profile.join("agent");
+    fs::create_dir_all(agent_root.join("skills")).expect("failed to create fixture profile");
     fs::write(
-        topology.join("topology.yml"),
+        profile.join("config.yml"),
         "name: cli-contract-fixture\nversion: 1.0.0\ndescription: test fixture\ninstallable: true\n",
     )
     .expect("failed to write fixture metadata");
@@ -456,21 +506,21 @@ fn install_cli_fixture(
     source_root: &Path,
     install_id: &str,
     target: &Path,
-    profile: Option<&str>,
+    target_profile: Option<&str>,
 ) {
     let source = source_root.to_string_lossy().into_owned();
     let target_arg = target.to_string_lossy().into_owned();
     let mut args = vec![
         "install".to_string(),
-        "--topology".to_string(),
+        "--profile".to_string(),
         "cli-contract-fixture".to_string(),
         "--source".to_string(),
         source,
         "--install-id".to_string(),
         install_id.to_string(),
     ];
-    if let Some(profile) = profile {
-        args.extend(["--profile".to_string(), profile.to_string()]);
+    if let Some(target_profile) = target_profile {
+        args.extend(["--target-profile".to_string(), target_profile.to_string()]);
     } else {
         args.extend(["--agent-dir".to_string(), target_arg]);
     }
@@ -630,7 +680,7 @@ fn cli_manifest_path(temp: &TestDir, agent_dir: &Path) -> PathBuf {
         }
     }
     temp.0
-        .join("state/omp-topology")
+        .join("state/omp-profile")
         .join(encoded)
         .join("manifest.json")
 }
@@ -639,7 +689,7 @@ fn doctor_fixture(temp: &TestDir) -> (PathBuf, PathBuf, PathBuf) {
     let source_root = temp.0.join("source");
     let profile_agent = temp.0.join("home/.omp/profiles/demo/agent");
     let explicit_agent = temp.0.join("targets/explicit-agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         temp,
         &source_root,
@@ -689,7 +739,7 @@ fn doctor_json_scopes_are_read_only_and_human_output_is_not_json() {
     assert!(!by_id.contains("doctor-explicit"));
 
     let by_profile = doctor_json(
-        &run_doctor(&temp, &["doctor", "--profile", "demo", "--json"]),
+        &run_doctor(&temp, &["doctor", "--target-profile", "demo", "--json"]),
         0,
     )
     .to_string();
@@ -726,7 +776,13 @@ fn doctor_json_scopes_are_read_only_and_human_output_is_not_json() {
 #[test]
 fn doctor_selector_conflicts_are_usage_errors_before_state_or_omp_access() {
     let conflicts: &[&[&str]] = &[
-        &["doctor", "--install-id", "fixture", "--profile", "demo"],
+        &[
+            "doctor",
+            "--install-id",
+            "fixture",
+            "--target-profile",
+            "demo",
+        ],
         &[
             "doctor",
             "--install-id",
@@ -734,12 +790,18 @@ fn doctor_selector_conflicts_are_usage_errors_before_state_or_omp_access() {
             "--agent-dir",
             "/tmp/target",
         ],
-        &["doctor", "--profile", "demo", "--agent-dir", "/tmp/target"],
+        &[
+            "doctor",
+            "--target-profile",
+            "demo",
+            "--agent-dir",
+            "/tmp/target",
+        ],
         &[
             "doctor",
             "--install-id",
             "fixture",
-            "--profile",
+            "--target-profile",
             "demo",
             "--agent-dir",
             "/tmp/target",
@@ -775,7 +837,7 @@ fn doctor_selector_conflicts_are_usage_errors_before_state_or_omp_access() {
             !stderr.contains("unrecognized subcommand"),
             "doctor command was not registered: {stderr}"
         );
-        let conflicting_selectors = ["--install-id", "--profile", "--agent-dir"]
+        let conflicting_selectors = ["--install-id", "--target-profile", "--agent-dir"]
             .iter()
             .filter(|selector| stderr.contains(*selector))
             .count();
@@ -801,7 +863,7 @@ fn doctor_unknown_and_unregistered_data_are_distinguished_without_adoption() {
     let source_root = temp.0.join("source");
     let orphan_agent = temp.0.join("targets/orphan-agent");
     let unrelated = temp.0.join("unrelated");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(&temp, &source_root, "orphan-id", &orphan_agent, None);
     fs::create_dir_all(&unrelated).expect("failed to create unrelated canary");
     fs::write(
@@ -810,7 +872,7 @@ fn doctor_unknown_and_unregistered_data_are_distinguished_without_adoption() {
     )
     .expect("failed to write unrelated canary");
 
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let registry_bytes = fs::read(&registry_path).expect("fixture registry is missing");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&registry_bytes).expect("fixture registry is invalid JSON");
@@ -879,7 +941,7 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("home/.omp/profiles/demo/agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -888,13 +950,13 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
         Some("demo"),
     );
 
-    let stale_topology = "cli-stale-fixture";
-    let stale_topology_root = source_root.join("topologies").join(stale_topology);
-    let stale_agent_root = stale_topology_root.join("agent");
+    let stale_profile = "cli-stale-fixture";
+    let stale_profile_root = source_root.join("profiles").join(stale_profile);
+    let stale_agent_root = stale_profile_root.join("agent");
     fs::create_dir_all(stale_agent_root.join("skills"))
-        .expect("failed to create stale fixture topology");
+        .expect("failed to create stale fixture profile");
     fs::write(
-        stale_topology_root.join("topology.yml"),
+        stale_profile_root.join("config.yml"),
         "name: cli-stale-fixture\nversion: 1.0.0\ndescription: stale fixture\ninstallable: true\n",
     )
     .expect("failed to write stale fixture metadata");
@@ -910,13 +972,13 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
     let mut install = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
     install.args([
         "install",
-        "--topology",
-        stale_topology,
+        "--profile",
+        stale_profile,
         "--source",
         &source_arg,
         "--install-id",
         "stale-id",
-        "--profile",
+        "--target-profile",
         "demo",
     ]);
     temp.configure_fake_omp(&mut install, &agent_dir, true);
@@ -931,7 +993,7 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
     );
 
     let state_root = temp.0.join("state");
-    let registry_path = state_root.join("omp-topology/registry.json");
+    let registry_path = state_root.join("omp-profile/registry.json");
     let registry_bytes = fs::read(&registry_path).expect("fixture registry is missing");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&registry_bytes).expect("fixture registry is invalid JSON");
@@ -948,7 +1010,7 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
         "fixture installs did not share their agent directory"
     );
     assert_eq!(
-        registry["aliases"]["stale-id"]["profile"], "demo",
+        registry["aliases"]["stale-id"]["target_profile"], "demo",
         "stale fixture install did not use the shared profile"
     );
 
@@ -976,7 +1038,7 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
     let agent_arg = agent_dir.to_string_lossy().into_owned();
     let outputs = [
         run_doctor(&temp, &["doctor", "--json"]),
-        run_doctor(&temp, &["doctor", "--profile", "demo", "--json"]),
+        run_doctor(&temp, &["doctor", "--target-profile", "demo", "--json"]),
         run_doctor(&temp, &["doctor", "--agent-dir", &agent_arg, "--json"]),
     ];
     for (scan, output) in ["default", "profile", "agent-dir"].into_iter().zip(outputs) {
@@ -1012,8 +1074,8 @@ fn doctor_reports_stale_per_alias_manifest_with_registered_sibling() {
             .expect("failed to encode doctor warning findings")
             .to_ascii_lowercase();
         assert!(
-            warning_text.contains("stale-id") && warning_text.contains(stale_topology),
-            "{scan} scan did not identify the stale install ID and topology in a warning: {report}"
+            warning_text.contains("stale-id") && warning_text.contains(stale_profile),
+            "{scan} scan did not identify the stale install ID and profile in a warning: {report}"
         );
         assert_eq!(
             snapshot_roots(&[temp.0.join("state"), agent_dir.clone()]),
@@ -1038,7 +1100,7 @@ fn doctor_default_reports_stale_manifest_in_registered_explicit_agent_dir() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("targets/explicit-agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -1046,13 +1108,13 @@ fn doctor_default_reports_stale_manifest_in_registered_explicit_agent_dir() {
         &agent_dir,
         None,
     );
-    let stale_topology = "cli-stale-explicit-fixture";
-    let stale_topology_root = source_root.join("topologies").join(stale_topology);
-    let stale_agent_root = stale_topology_root.join("agent");
+    let stale_profile = "cli-stale-explicit-fixture";
+    let stale_profile_root = source_root.join("profiles").join(stale_profile);
+    let stale_agent_root = stale_profile_root.join("agent");
     fs::create_dir_all(stale_agent_root.join("skills"))
-        .expect("failed to create stale fixture topology");
+        .expect("failed to create stale fixture profile");
     fs::write(
-        stale_topology_root.join("topology.yml"),
+        stale_profile_root.join("config.yml"),
         "name: cli-stale-explicit-fixture\nversion: 1.0.0\ndescription: stale fixture\ninstallable: true\n",
     )
     .expect("failed to write stale fixture metadata");
@@ -1068,8 +1130,8 @@ fn doctor_default_reports_stale_manifest_in_registered_explicit_agent_dir() {
     let mut install = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
     install.args([
         "install",
-        "--topology",
-        stale_topology,
+        "--profile",
+        stale_profile,
         "--source",
         &source_arg,
         "--install-id",
@@ -1088,7 +1150,7 @@ fn doctor_default_reports_stale_manifest_in_registered_explicit_agent_dir() {
         String::from_utf8_lossy(&installed.stderr)
     );
 
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let registry_bytes = fs::read(&registry_path).expect("fixture registry is missing");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&registry_bytes).expect("fixture registry is invalid JSON");
@@ -1154,9 +1216,9 @@ fn doctor_registry_and_manifest_errors_are_json_and_read_only() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("targets/broken-agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(&temp, &source_root, "broken-id", &agent_dir, None);
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let valid_registry = fs::read(&registry_path).expect("fixture registry is missing");
     let manifest = cli_manifest_path(&temp, &agent_dir);
 
@@ -1222,7 +1284,7 @@ fn doctor_does_not_evaluate_shell_config_or_refresh_remote_sources() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let profile_agent = temp.0.join("home/.omp/profiles/demo/agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -1231,7 +1293,7 @@ fn doctor_does_not_evaluate_shell_config_or_refresh_remote_sources() {
         Some("demo"),
     );
 
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("fixture registry is missing"))
             .expect("fixture registry is invalid JSON");
@@ -1666,18 +1728,18 @@ fn completion_actual_bash_fish_zsh_candidates_filter_invalid_combinations() {
             ),
             (
                 "omp-profile doctor ",
-                &["--install-id", "--profile", "--agent-dir", "--json"],
+                &["--install-id", "--target-profile", "--agent-dir", "--json"],
                 &[],
             ),
             (
-                "omp-profile doctor --profile demo ",
+                "omp-profile doctor --target-profile demo ",
                 &["--json"],
                 &["--install-id", "--agent-dir"],
             ),
             (
                 "omp-profile doctor --json --install-id doctor-profile ",
                 &[],
-                &["--profile", "--agent-dir"],
+                &["--target-profile", "--agent-dir"],
             ),
             (
                 "omp-profile doctor --install-id ",
@@ -1685,37 +1747,37 @@ fn completion_actual_bash_fish_zsh_candidates_filter_invalid_combinations() {
                 &["unknown-install"],
             ),
             (
-                "omp-profile doctor --profile ",
+                "omp-profile doctor --target-profile ",
                 &["demo"],
                 &["missing-profile"],
             ),
             (
-                "omp-profile install --topology fixture --profile demo ",
+                "omp-profile install --profile fixture --target-profile demo ",
                 &["--alias"],
                 &["--agent-dir"],
             ),
             (
-                "omp-profile install --topology fixture --agent-dir /tmp/target ",
+                "omp-profile install --profile fixture --agent-dir /tmp/target ",
                 &[],
-                &["--profile", "--alias"],
+                &["--target-profile", "--alias"],
             ),
             (
-                "omp-profile install --topology fixture --config-merge ",
+                "omp-profile install --profile fixture --config-merge ",
                 &["--config-precedence"],
                 &["--config-replace"],
             ),
             (
-                "omp-profile install --topology fixture --config-replace ",
+                "omp-profile install --profile fixture --config-replace ",
                 &[],
                 &["--config-merge", "--config-precedence"],
             ),
             (
-                "omp-profile install --topology fixture ",
+                "omp-profile install --profile fixture ",
                 &["--source"],
                 &["--ref"],
             ),
             (
-                "omp-profile install --topology fixture --source /tmp/source ",
+                "omp-profile install --profile fixture --source /tmp/source ",
                 &["--ref"],
                 &[],
             ),
@@ -1732,12 +1794,12 @@ fn completion_actual_bash_fish_zsh_candidates_filter_invalid_combinations() {
             (
                 "omp-profile status --install-id doctor-profile ",
                 &[],
-                &["--profile", "--agent-dir"],
+                &["--target-profile", "--agent-dir"],
             ),
             (
                 "omp-profile remove --install-id doctor-profile ",
                 &[],
-                &["--profile", "--agent-dir"],
+                &["--target-profile", "--agent-dir"],
             ),
         ];
         for (line, expected, forbidden) in queries {
@@ -1756,7 +1818,7 @@ fn completion_actual_bash_fish_zsh_candidates_filter_invalid_combinations() {
 fn completion_update_ref_tracks_effective_source_for_all_shells() {
     let temp = TestDir::new();
     let (source_root, profile_agent, explicit_agent) = doctor_fixture(&temp);
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("fixture registry is missing"))
             .expect("fixture registry is invalid JSON");
@@ -1884,7 +1946,7 @@ fn bash_completion_preserves_profile_names_with_spaces() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -1895,7 +1957,12 @@ fn bash_completion_preserves_profile_names_with_spaces() {
 
     let script = temp.0.join("bash.completion");
     completion_script(&temp, "bash", &script);
-    let raw = shell_completion_candidates(&temp, "bash", &script, "omp-profile doctor --profile ");
+    let raw = shell_completion_candidates(
+        &temp,
+        "bash",
+        &script,
+        "omp-profile doctor --target-profile ",
+    );
 
     assert_eq!(
         raw,
@@ -1915,7 +1982,7 @@ fn bash_completion_quotes_profile_on_actual_insertion() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -1945,7 +2012,7 @@ fn bash_completion_quotes_profile_on_actual_insertion() {
         "  READLINE_POINT=${#READLINE_LINE}\n",
         "}\n",
         "bind -x '\"\\C-x\\C-x\":__omp_inspect_completion' || exit 82\n",
-        "omp-profile doctor --profile pro\t\x18\x18\n",
+        "omp-profile doctor --target-profile pro\t\x18\x18\n",
     );
     child
         .stdin
@@ -1984,7 +2051,7 @@ fn bash_completion_handles_profile_equals_wordbreak() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -2002,9 +2069,9 @@ fn bash_completion_handles_profile_equals_wordbreak() {
         "-c",
         r#"
 source "$OMP_COMPLETION_SCRIPT" || exit 81
-COMP_WORDS=(omp-profile doctor --profile = des)
+COMP_WORDS=(omp-profile doctor --target-profile = des)
 COMP_CWORD=4
-COMP_LINE="omp-profile doctor --profile=des"
+COMP_LINE="omp-profile doctor --target-profile=des"
 COMP_POINT=${#COMP_LINE}
 COMP_TYPE=9
 [[ ${#COMP_WORDS[@]} -eq 5 && "${COMP_WORDS[3]}" == "=" && "${COMP_WORDS[4]}" == "des" ]] || exit 87
@@ -2054,9 +2121,9 @@ fn bash_completion_handles_empty_profile_equals_wordbreak() {
         "-c",
         r#"
 source "$OMP_COMPLETION_SCRIPT" || exit 81
-COMP_WORDS=(omp-profile doctor --profile =)
+COMP_WORDS=(omp-profile doctor --target-profile =)
 COMP_CWORD=3
-COMP_LINE="omp-profile doctor --profile="
+COMP_LINE="omp-profile doctor --target-profile="
 COMP_POINT=${#COMP_LINE}
 COMP_TYPE=9
 registration=$(complete -p omp-profile 2>/dev/null) || exit 82
@@ -2117,26 +2184,26 @@ for ((i = 0; i < ${#registration_words[@]}; i++)); do
 done
 [[ "$completion_function" == "_omp_profile_complete" ]] || exit 83
 
-COMP_LINE='omp-profile doctor --profile='
+COMP_LINE='omp-profile doctor --target-profile='
 COMP_POINT=${#COMP_LINE}
-COMP_WORDS=(omp-profile doctor --profile =)
+COMP_WORDS=(omp-profile doctor --target-profile =)
 COMP_CWORD=3
 COMP_TYPE=9
 "$completion_function"
 printf 'CONTROL:%s\n' "${COMPREPLY[@]}"
 
-COMP_LINE='omp-profile doctor --profile= '
+COMP_LINE='omp-profile doctor --target-profile= '
 COMP_POINT=${#COMP_LINE}
-COMP_WORDS=(omp-profile doctor --profile = "")
+COMP_WORDS=(omp-profile doctor --target-profile = "")
 COMP_CWORD=4
 COMP_TYPE=9
 [[ ${#COMP_WORDS[@]} -eq 5 && $COMP_CWORD -eq 4 && "${COMP_WORDS[3]}" == "=" && -z "${COMP_WORDS[4]}" ]] || exit 87
 "$completion_function"
 printf 'ADAPTER:%s\n' "$completion_function"
 printf 'COMPREPLY:%s\n' "${COMPREPLY[@]}"
-COMP_LINE='omp-profile doctor --profile= --j'
+COMP_LINE='omp-profile doctor --target-profile= --j'
 COMP_POINT=${#COMP_LINE}
-COMP_WORDS=(omp-profile doctor --profile = --j)
+COMP_WORDS=(omp-profile doctor --target-profile = --j)
 COMP_CWORD=4
 COMP_TYPE=9
 "$completion_function"
@@ -2189,7 +2256,7 @@ fn bash_completion_handles_github_url_wordbreaks() {
     let temp = TestDir::new();
     doctor_fixture(&temp);
 
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("fixture registry is missing"))
             .expect("fixture registry is invalid JSON");
@@ -2301,7 +2368,7 @@ fn fish_completion_preserves_newlines_in_profile_prefix_tokens() {
     let source_root = temp.0.join("source");
     let newline_profile = "line\nbreak-profile";
     let decoy_profile = "linebreak-decoy";
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     for (install_id, profile_name) in [
         ("newline-profile", newline_profile),
         ("newline-decoy", decoy_profile),
@@ -2322,7 +2389,13 @@ fn fish_completion_preserves_newlines_in_profile_prefix_tokens() {
 
     let mut backend = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
     backend
-        .args(["__complete", "--", "omp-profile", "doctor", "--profile"])
+        .args([
+            "__complete",
+            "--",
+            "omp-profile",
+            "doctor",
+            "--target-profile",
+        ])
         .arg("line\n");
     let backend_output = backend
         .output()
@@ -2355,7 +2428,7 @@ fn fish_completion_preserves_newlines_in_profile_prefix_tokens() {
         .env_remove("CARGO_BIN_EXE_omp-profile")
         .env(
             "OMP_COMPLETION_LINE",
-            "omp-profile doctor --profile 'line\n",
+            "omp-profile doctor --target-profile 'line\n",
         )
         .env("TERM", "xterm-256color")
         .stdin(Stdio::piped())
@@ -2415,7 +2488,7 @@ fn fish_completion_preserves_newline_in_completed_argument() {
     let temp = TestDir::new();
     let source_roots = [temp.0.join("source"), temp.0.join("source\n--config-merge")];
     for source_root in &source_roots {
-        write_cli_fixture_topology(source_root);
+        write_cli_fixture_profile(source_root);
     }
 
     let script = temp.0.join("fish.completion");
@@ -2481,7 +2554,7 @@ fn fish_noninteractive_completion_preserves_newline_in_completed_argument() {
     let temp = TestDir::new();
     let source_roots = [temp.0.join("source"), temp.0.join("source\n--config-merge")];
     for source_root in &source_roots {
-        write_cli_fixture_topology(source_root);
+        write_cli_fixture_profile(source_root);
     }
 
     let script = temp.0.join("fish.completion");
@@ -2489,7 +2562,7 @@ fn fish_noninteractive_completion_preserves_newline_in_completed_argument() {
 
     let control_source = source_roots[0].to_string_lossy();
     let control_line =
-        format!("omp-profile install --topology cli-contract-fixture --source '{control_source}' ");
+        format!("omp-profile install --profile cli-contract-fixture --source '{control_source}' ");
     let control = shell_completion_candidates(&temp, "fish", &script, &control_line);
     assert!(
         completion_has_candidate(&control, "--config-replace"),
@@ -2502,7 +2575,7 @@ fn fish_noninteractive_completion_preserves_newline_in_completed_argument() {
 
     let newline_source = source_roots[1].to_string_lossy();
     let newline_line =
-        format!("omp-profile install --topology cli-contract-fixture --source '{newline_source}' ");
+        format!("omp-profile install --profile cli-contract-fixture --source '{newline_source}' ");
     let newline_candidates = shell_completion_candidates(&temp, "fish", &script, &newline_line);
     assert!(
         !completion_has_candidate(&newline_candidates, "--config-precedence"),
@@ -2519,7 +2592,7 @@ fn fish_noninteractive_completion_keeps_command_substitution_as_one_token() {
     let script = temp.0.join("fish.completion");
     completion_script(&temp, "fish", &script);
 
-    let control_line = "omp-profile install --topology cli-contract-fixture --source /tmp/source ";
+    let control_line = "omp-profile install --profile cli-contract-fixture --source /tmp/source ";
     let control = shell_completion_candidates(&temp, "fish", &script, control_line);
     assert!(
         completion_has_candidate(&control, "--config-replace"),
@@ -2530,7 +2603,7 @@ fn fish_noninteractive_completion_keeps_command_substitution_as_one_token() {
         "Fish control offered --config-precedence without --config-merge; candidates:\n{control}"
     );
 
-    let substitution_line = "omp-profile install --topology cli-contract-fixture --source (printf '%s' --config-merge ) ";
+    let substitution_line = "omp-profile install --profile cli-contract-fixture --source (printf '%s' --config-merge ) ";
     let substitution = shell_completion_candidates(&temp, "fish", &script, substitution_line);
     assert!(
         completion_has_candidate(&substitution, "--config-replace"),
@@ -2568,8 +2641,8 @@ fn fish_noninteractive_comment_in_substitution_preserves_option_filtering() {
     )
     .expect("failed to build completion wrapper PATH");
     let control_line =
-        "omp-profile install --topology cli-contract-fixture --source (printf '%s' ) ";
-    let comment_line = "omp-profile install --topology cli-contract-fixture --source (printf '%s' --config-merge # ) --config-merge \"\n) ";
+        "omp-profile install --profile cli-contract-fixture --source (printf '%s' ) ";
+    let comment_line = "omp-profile install --profile cli-contract-fixture --source (printf '%s' --config-merge # ) --config-merge \"\n) ";
 
     let run_fish_completion = |line: &str| {
         let mut command = shell_command(&temp, "fish", &script, line);
@@ -2630,7 +2703,7 @@ fn fish_noninteractive_comment_in_substitution_preserves_option_filtering() {
 fn fish_noninteractive_completion_removes_backslash_newline_continuation() {
     let temp = TestDir::new();
     doctor_fixture(&temp);
-    let registry_path = temp.0.join("state/omp-topology/registry.json");
+    let registry_path = temp.0.join("state/omp-profile/registry.json");
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).expect("fixture registry is missing"))
             .expect("fixture registry is invalid JSON");
@@ -2672,7 +2745,7 @@ fn bash_completion_handles_trailing_space_without_empty_word() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -2683,7 +2756,12 @@ fn bash_completion_handles_trailing_space_without_empty_word() {
 
     let script = temp.0.join("bash.completion");
     completion_script(&temp, "bash", &script);
-    let mut command = shell_command(&temp, "bash", &script, "omp-profile doctor --profile ");
+    let mut command = shell_command(
+        &temp,
+        "bash",
+        &script,
+        "omp-profile doctor --target-profile ",
+    );
     command.args([
         "--noprofile",
         "--norc",
@@ -2697,7 +2775,7 @@ read -r -a COMP_WORDS <<< "$COMP_LINE"
 COMP_CWORD=${#COMP_WORDS[@]}
 [[ "$COMP_LINE" == *" " ]] || exit 84
 [[ ${#COMP_WORDS[@]} -eq COMP_CWORD ]] || exit 85
-[[ "${COMP_WORDS[*]}" == "omp-profile doctor --profile" ]] || exit 86
+[[ "${COMP_WORDS[*]}" == "omp-profile doctor --target-profile" ]] || exit 86
 registration=$(complete -p omp-profile 2>/dev/null) || exit 82
 read -r -a registration_words <<< "$registration"
 completion_function=""
@@ -2741,7 +2819,7 @@ fn bash_completion_ignores_words_after_cursor() {
         .join(profile_name)
         .join("agent");
     let tail_agent_dir = temp.0.join("tail-agent-dir");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -2762,10 +2840,10 @@ fn bash_completion_ignores_words_after_cursor() {
             "-c",
             r#"
 source "$OMP_COMPLETION_SCRIPT" || exit 81
-COMP_WORDS=(omp-profile doctor --profile "" --agent-dir "$OMP_COMPLETION_TAIL_PATH")
+COMP_WORDS=(omp-profile doctor --target-profile "" --agent-dir "$OMP_COMPLETION_TAIL_PATH")
 COMP_CWORD=3
-COMP_LINE="omp-profile doctor --profile \"\" --agent-dir $OMP_COMPLETION_TAIL_PATH"
-cursor_prefix='omp-profile doctor --profile ""'
+COMP_LINE="omp-profile doctor --target-profile \"\" --agent-dir $OMP_COMPLETION_TAIL_PATH"
+cursor_prefix='omp-profile doctor --target-profile ""'
 COMP_POINT=${#cursor_prefix}
 COMP_TYPE=9
 registration=$(complete -p omp-profile 2>/dev/null) || exit 82
@@ -2810,7 +2888,7 @@ fn bash_completion_does_not_overwrite_global_candidate() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -2821,7 +2899,12 @@ fn bash_completion_does_not_overwrite_global_candidate() {
 
     let script = temp.0.join("bash.completion");
     completion_script(&temp, "bash", &script);
-    let mut command = shell_command(&temp, "bash", &script, "omp-profile doctor --profile ");
+    let mut command = shell_command(
+        &temp,
+        "bash",
+        &script,
+        "omp-profile doctor --target-profile ",
+    );
     command.args([
         "--noprofile",
         "--norc",
@@ -2882,7 +2965,7 @@ fn zsh_completion_inserts_profile_names_with_spaces_as_one_word() {
         .join("home/.omp/profiles")
         .join(profile_name)
         .join("agent");
-    write_cli_fixture_topology(&source_root);
+    write_cli_fixture_profile(&source_root);
     install_cli_fixture(
         &temp,
         &source_root,
@@ -2893,7 +2976,8 @@ fn zsh_completion_inserts_profile_names_with_spaces_as_one_word() {
 
     let script = temp.0.join("zsh.completion");
     completion_script(&temp, "zsh", &script);
-    let output = zsh_completion_inserted_words(&temp, &script, "omp-profile doctor --profile ");
+    let output =
+        zsh_completion_inserted_words(&temp, &script, "omp-profile doctor --target-profile ");
 
     assert!(
         output.contains("__OMP_WORD_COUNT__4"),

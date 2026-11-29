@@ -6,10 +6,10 @@ This kit helps a person or AI produce a standalone profile package for the [`omp
 
 1. [`docs/PROFILE-PACKAGE-SPEC.md`](docs/PROFILE-PACKAGE-SPEC.md) is normative. It defines the package layout, manifest, payload, versioning, and validation requirements.
 2. [`docs/PROFILE-README-TEMPLATE.md`](docs/PROFILE-README-TEMPLATE.md) is the starting point for the profile's user-facing README.
-3. [`profile/`](profile/) is the kit's internal demo package: it contains `topology.yml`, `CHANGELOG.md`, and `agent/`. Pass this directory as `--source` to try the kit; the example manifest exists only at [`profile/topology.yml`](profile/topology.yml).
+3. [`profile/`](profile/) is the kit's internal demo package: it contains `config.yml`, `CHANGELOG.md`, and `agent/`. Pass this directory as `--source` to try the kit; the example manifest exists only at [`profile/config.yml`](profile/config.yml).
 4. [`profile/CHANGELOG.md`](profile/CHANGELOG.md) is the one package changelog, beside the manifest. Copying the `profile/` contents carries it with the package.
 
-The example repository root is `omp-profile-example/`; it holds this human-facing README and `docs/`. Its `profile/` child is only a fixture convenience so the kit can carry a complete demo package inside the installer repository. A standalone profile repository is different: `topology.yml`, `CHANGELOG.md`, and `agent/` live at the repository root — the layout `github:OWNER/REPO` source resolution reads — next to the human-facing `README.md` and `docs/`.
+The example repository root is `omp-profile-example/`; it holds this human-facing README and `docs/`. Its `profile/` child is only a fixture convenience so the kit can carry a complete demo package inside the installer repository. A standalone profile repository is different: `config.yml`, `CHANGELOG.md`, and `agent/` live at the repository root — the layout `github:OWNER/REPO` source resolution reads — next to the human-facing `README.md` and `docs/`.
 
 If this page and the specification conflict, follow the specification.
 
@@ -20,30 +20,30 @@ Agree on the profile's purpose, intended users, tasks, behavior, extra instructi
 ## Human workflow
 
 1. Read the specification and inspect the example package.
-2. Copy the *contents* of `profile/` into the root of the new profile repository, so `topology.yml`, `CHANGELOG.md`, and `agent/` sit at the repository root. That root-level layout is what `github:OWNER/REPO` source resolution reads; keep the human-facing `README.md` and profile-specific design records at the repository root and in its `docs/` as well — only `agent/` is installed.
+2. Copy the *contents* of `profile/` into the root of the new profile repository, so `config.yml`, `CHANGELOG.md`, and `agent/` sit at the repository root. That root-level layout is what `github:OWNER/REPO` source resolution reads; keep the human-facing `README.md` and profile-specific design records at the repository root and in its `docs/` as well — only `agent/` is installed.
 3. Replace the example slug, description, rules, and README content with the approved profile requirements. The README must explain what the profile does, what instructions it adds, prerequisites, limits, and how to install or use it. Link to the [installer repository](https://github.com/digi4care/omp-profile-installer) so readers can find the installer.
 4. Only files under `agent/` are installed.
-5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. Set the GitHub repository topics to `omp-profiles` and `omp-profile` so the profile can be found through periodic searches for those GitHub topics. These are GitHub repository topics, not `topology.yml` tags.
+5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. Set the GitHub repository topics to `omp-profiles` and `omp-profile` so the profile can be found through periodic searches for those GitHub topics. These are GitHub repository topics, not `config.yml` tags.
 
 ## AI-assisted workflow
 
-> Read this kit's package specification, README template, and example before editing. Create a standalone OMP profile for **[purpose]** in **[target repository]**. Ask me about missing users, tasks, behavior, extra instructions, prerequisites, tools/configuration, boundaries, or non-goals; do not invent them. Follow the package specification exactly. Keep the human-facing README and design records at the repository root and in its `docs/`; put `topology.yml`, `CHANGELOG.md`, and `agent/` at the repository root. Make the profile README explain its behavior and limits. Keep the one `CHANGELOG.md` beside `topology.yml`, bump SemVer for package changes, and record each version. Do not install into a live OMP profile. Validate with `omp-profile list --source .` and an install dry-run using `--source .`, then report assumptions, changed files, and exact checks.
+> Read this kit's package specification, README template, and example before editing. Create a standalone OMP profile for **[purpose]** in **[target repository]**. Ask me about missing users, tasks, behavior, extra instructions, prerequisites, tools/configuration, boundaries, or non-goals; do not invent them. Follow the package specification exactly. Keep the human-facing README and design records at the repository root and in its `docs/`; put `config.yml`, `CHANGELOG.md`, and `agent/` at the repository root. Make the profile README explain its behavior and limits. Keep the one `CHANGELOG.md` beside `config.yml`, bump SemVer for package changes, and record each version. Do not install into a live OMP profile. Validate with `omp-profile list --source .` and an install dry-run using `--source .`, then report assumptions, changed files, and exact checks.
 
 ## Versioning and updates
 
-Every payload or metadata change requires a SemVer bump in the repository-root `topology.yml` and a dated entry under that version in the single `CHANGELOG.md`, beside the manifest. Use the major/minor/patch rules in the specification; profile versions are independent of the installer version. `status --install-id <id>` reports whether the recorded source has moved on; `update --install-id <id>` reapplies an existing install from its recorded source and is a no-op when current. See the installer's [`update` guide](../docs/installer-guide.md).
+Every payload or metadata change requires a SemVer bump in the repository-root `config.yml` and a dated entry under that version in the single `CHANGELOG.md`, beside the manifest. Use the major/minor/patch rules in the specification; profile versions are independent of the installer version. `status --install-id <id>` reports whether the recorded source has moved on; `update --install-id <id>` reapplies an existing install from its recorded source and is a no-op when current. See the installer's [`update` guide](../docs/installer-guide.md).
 
 ## Validate the package
 
 Run these from the profile repository root; the root is the installer source
-root, containing `topology.yml`, `CHANGELOG.md`, and `agent/`:
+root, containing `config.yml`, `CHANGELOG.md`, and `agent/`:
 
 ```sh
 PROFILE_SLUG=your-profile-slug
 PROFILE_TMP=$(mktemp -d)
 trap 'rm -rf "$PROFILE_TMP"' EXIT
 omp-profile list --source .
-omp-profile install -t "$PROFILE_SLUG" --source . \
+omp-profile install --profile "$PROFILE_SLUG" --source . \
   --dry-run --agent-dir "$PROFILE_TMP/agent"
 ```
 

@@ -7,21 +7,21 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Which side of a merge conflict wins when the profile already has a
-/// value for a key the topology also ships.
+/// Which side of a merge conflict wins when the OMP target profile
+/// already has a value for a key the profile package also ships.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergePrecedence {
-    /// The existing profile value wins (default).
+    /// The existing target-profile value wins (default).
+    TargetProfile,
+    /// The profile-package value wins.
     Profile,
-    /// The topology value wins.
-    Topology,
 }
 
 impl MergePrecedence {
     pub fn as_str(&self) -> &'static str {
         match self {
+            MergePrecedence::TargetProfile => "target-profile",
             MergePrecedence::Profile => "profile",
-            MergePrecedence::Topology => "topology",
         }
     }
 }
@@ -37,22 +37,22 @@ impl FromStr for MergePrecedence {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
+            "target-profile" => Ok(MergePrecedence::TargetProfile),
             "profile" => Ok(MergePrecedence::Profile),
-            "topology" => Ok(MergePrecedence::Topology),
             other => Err(format!(
-                "invalid config precedence '{other}'; expected 'profile' or 'topology'"
+                "invalid config precedence '{other}'; expected 'target-profile' or 'profile'"
             )),
         }
     }
 }
 
-/// How a command handles the topology's `config.yml`.
+/// How a command handles the profile package's `config.yml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigMode {
     /// Safe default: never rewrite an existing active `config.yml`;
-    /// publish the topology config as a `config.yml.new` candidate.
+    /// publish the package config as a `config.yml.new` candidate.
     Candidate,
-    /// Structural merge of the topology config into the active config.
+    /// Structural merge of the package config into the active config.
     Merge {
         /// Which side wins when both define a value.
         precedence: MergePrecedence,

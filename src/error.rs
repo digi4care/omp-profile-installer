@@ -12,8 +12,10 @@ use std::path::PathBuf;
 pub enum CliError {
     /// Invalid user input: names, paths, or refused mutations.
     Usage(String),
-    /// Topology metadata or overlay problems.
-    Topology(String),
+    /// Profile metadata or overlay problems. (The variant name predates
+    /// the v0.4 profile terminology and is kept for compatibility with
+    /// callers outside this crate's editable surface.)
+    Profile(String),
     /// YAML config problems: malformed documents, wrong top-level shape.
     Config(String),
     /// Ownership manifest problems.
@@ -42,7 +44,7 @@ impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CliError::Usage(message)
-            | CliError::Topology(message)
+            | CliError::Profile(message)
             | CliError::Config(message)
             | CliError::Manifest(message)
             | CliError::Registry(message)

@@ -2,11 +2,11 @@
 
 ## Project Overview
 
-`omp-profile` is a Rust CLI for discovering and installing versioned topology overlays into OMP agent profiles. Sources may be standalone package roots (`topology.yml` plus `agent/`) or external legacy catalogs with `topologies/<slug>/topology.yml`. This repository bundles no profile catalog; `list` and `install` require an explicit `--source`. The tool supports listing, install/dry-run, status, update, removal, profile discovery, and signed self-update. There is no server component.
+`omp-profile` is a Rust CLI for discovering and installing versioned profile package overlays into OMP target profiles. Sources may be standalone package roots (`config.yml` plus `agent/`) or external catalogs with `profiles/<slug>/config.yml`. This repository bundles no profile catalog; `list` and `install` require an explicit `--source`. The tool supports listing, install/dry-run, status, update, removal, profile discovery, and signed self-update. There is no server component.
 
 ## Architecture & Data Flow
 
-CLI parsing and orchestration in `src/main.rs` resolve a topology source (`src/source.rs`), validate its manifest and overlay (`src/topology.rs`), resolve the target profile (`src/profiles.rs`), then plan and apply filesystem changes (`src/install.rs` / `src/remove.rs`). Ownership manifests in `src/state.rs` support safe removal; `src/registry.rs` stores install-ID/source metadata. `src/update.rs` and `src/status.rs` use this state for refresh and freshness checks.
+CLI parsing and orchestration in `src/main.rs` resolve a package source (`src/source.rs`), validate its manifest and overlay (`src/profile.rs`), resolve the target profile (`src/profiles.rs`), then plan and apply filesystem changes (`src/install.rs` / `src/remove.rs`). Ownership manifests in `src/state.rs` support safe removal; `src/registry.rs` stores install-ID/source metadata. `src/update.rs` and `src/status.rs` use this state for refresh and freshness checks.
 
 Important invariants: installation plans before mutation and rejects collisions; apply rechecks live files and rolls back failures. Removal preserves user edits. The installer rejects symlinked components in managed paths and uses descriptor-anchored filesystem operations in `src/anchored.rs`, the only scoped `unsafe` boundary. External processes are invoked with argv, not shell strings. Keep JSON output to one document on stdout; errors go to stderr.
 
@@ -15,8 +15,8 @@ Important invariants: installation plans before mutation and rejects collisions;
 - `src/` — CLI and installer implementation; `src/anchored.rs` implements anchored filesystem operations, with tests in `src/anchored/tests.rs`.
 - `tests/` — end-to-end CLI, installer contract, and regression suites.
 - The standalone profile repositories are separate Git repositories outside this installer checkout; their package roots are not bundled here.
-- `topologies/<slug>/` — legacy catalog layout supported only when present in an explicitly selected source; this repository has no bundled catalog.
-- `docs/` — project-wide installer guidance. The topology README template lives at `omp-profile-example/docs/PROFILE-README-TEMPLATE.md`. Local profile documents are archived outside Git and are neither package source nor publishable content.
+- `profiles/<slug>/` — catalog layout supported only when present in an explicitly selected source; this repository has no bundled catalog.
+- `docs/` — project-wide installer guidance. The profile README template lives at `omp-profile-example/docs/PROFILE-README-TEMPLATE.md`. Local profile documents are archived outside Git and are neither package source nor publishable content.
 - `.github/workflows/` — Rust gates and release automation.
 
 ## Development Commands
@@ -35,7 +35,7 @@ docker compose exec rust ./scripts/rust-gates.sh
 docker compose down
 ```
 
-Focused installer tests: `cargo test --locked --test installer`. Run locally with `cargo run --locked -- list --source <repo-or-path>`; dry-run an install with `cargo run --locked -- install -t <slug> --source <repo-or-path> --dry-run --agent-dir "$(mktemp -d)/agent"` (target directory basename must be `agent`). Release builds use `cargo build --release --locked --target <target>`.
+Focused installer tests: `cargo test --locked --test installer`. Run locally with `cargo run --locked -- list --source <repo-or-path>`; dry-run an install with `cargo run --locked -- install --profile <slug> --source <repo-or-path> --dry-run --agent-dir "$(mktemp -d)/agent"` (target directory basename must be `agent`). Release builds use `cargo build --release --locked --target <target>`.
 
 ## Code Conventions & Common Patterns
 
@@ -54,7 +54,7 @@ Focused installer tests: `cargo test --locked --test installer`. Run locally wit
 - `CONTRIBUTING.md`, `docs/rust-development-guide.md` — contribution workflow, verification, and Rust development guidance.
 - `docs/installer-guide.md` — installer behavior and troubleshooting.
 - `scripts/rust-gates.sh` — canonical local/CI quality gate.
-- `scripts/install-release.sh`, `keys/omp-topology-release-public.pem` — signed bootstrap trust material; keep embedded and file keys synchronized when rotating.
+- `scripts/install-release.sh`, `keys/omp-profile-release-public.pem` — signed bootstrap trust material; keep embedded and file keys synchronized when rotating.
 - `compose.yaml`, `Dockerfile` — pinned development container and toolchain.
 
 ## Runtime/Tooling Preferences
@@ -63,9 +63,9 @@ Rust 1.100.0 is pinned in `rust-toolchain.toml`; use Cargo with `--locked` for c
 
 ## Testing & QA
 
-Tests use Rust's built-in harness: unit tests live beside modules and integration tests are `tests/cli.rs`, `tests/installer.rs`, and `tests/regressions.rs`. Run the focused installer contract suite for installer/topology-discovery changes, and `scripts/rust-gates.sh` for the full format, lint, and test gate. No enforced coverage percentage is configured. Keep filesystem tests deterministic and isolated; assert observable behavior, including failure and rollback cases. Report the exact checks run; CI jobs are path-filtered, so a skipped job does not verify its domain.
+Tests use Rust's built-in harness: unit tests live beside modules and integration tests are `tests/cli.rs`, `tests/installer.rs`, and `tests/regressions.rs`. Run the focused installer contract suite for installer/profile-discovery changes, and `scripts/rust-gates.sh` for the full format, lint, and test gate. No enforced coverage percentage is configured. Keep filesystem tests deterministic and isolated; assert observable behavior, including failure and rollback cases. Report the exact checks run; CI jobs are path-filtered, so a skipped job does not verify its domain.
 
-Topology payload changes also require a version bump in `topology.yml` and a dated entry in that topology's `CHANGELOG.md` in the same change. Topology versions are independent of the CLI crate version.
+Profile payload changes also require a version bump in the package's `config.yml` and a dated entry in that package's `CHANGELOG.md` in the same change. Package versions are independent of the CLI crate version.
 
 ## Beads tracker for this repository
 

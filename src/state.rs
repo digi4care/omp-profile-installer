@@ -1,9 +1,13 @@
 //! Installer state: XDG state isolation, the per-agent ownership manifest,
 //! and the manifest's config-value encoding.
 //!
-//! State lives under `$XDG_STATE_HOME/omp-topology` (fallback
-//! `~/.local/state/omp-topology`), keyed by percent-encoded resolved agent
+//! State lives under `$XDG_STATE_HOME/omp-profile` (fallback
+//! `~/.local/state/omp-profile`), keyed by percent-encoded resolved agent
 //! directory, never inside the target agent directory or the repository.
+//! Installer v0.4 renamed the state namespace from `omp-topology`: the
+//! first state access migrates a legacy `omp-topology` directory
+//! wholesale (contents and permissions intact), refuses to guess when
+//! both namespaces exist, and never overwrites either.
 //!
 //! The manifest format is unchanged from installer v0.1/v0.2: version 1,
 //! `files` maps relative paths to SHA-256 hex digests, and `config` records
@@ -30,6 +34,12 @@ use crate::value::{self, Value};
 
 /// Ownership manifest format version written by this installer.
 pub const MANIFEST_VERSION: u64 = 1;
+
+/// State directory name below the XDG state base.
+const STATE_DIR_NAME: &str = "omp-profile";
+
+/// Pre-0.4 state directory name, migrated once into [`STATE_DIR_NAME`].
+const LEGACY_STATE_DIR_NAME: &str = "omp-topology";
 
 /// Percent-encoding set matching Python's `urllib.parse.quote(safe="")`:
 /// everything except RFC 3986 unreserved characters is escaped.
@@ -87,20 +97,13 @@ pub(crate) fn with_state_home_for_test<T>(state_home: &Path, run: impl FnOnce() 
 }
 
 /// The state root for this machine, refusing to live inside the repository.
+///
+/// The first access migrates a legacy `omp-topology` state directory into
+/// the `omp-profile` namespace (see [`migrate_legacy_state_root`]).
 pub fn state_root(repo_root: &Path) -> Result<PathBuf, CliError> {
     #[cfg(test)]
     if let Some(base) = TEST_STATE_HOME.with(|current| current.borrow().clone()) {
-        let root = fsx::resolve_loose(&base.join("omp-topology"));
-        let repo = fsx::resolve_loose(repo_root);
-        if root == repo || root.starts_with(&repo) {
-            return Err(CliError::Usage(format!(
-                "refusing to use state directory '{}': it lies inside the \
-                 omp-topologies repository; set XDG_STATE_HOME to a private \
-                 location outside the repository",
-                root.display()
-            )));
-        }
-        return Ok(root);
+        return state_root_below(&base, repo_root);
     }
     let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(xdg) if !xdg.is_empty() => fsx::expanduser(Path::new(&xdg)),
@@ -114,8 +117,13 @@ pub fn state_root(repo_root: &Path) -> Result<PathBuf, CliError> {
                 )
             })?,
     };
-    let root = base.join("omp-topology");
-    let root = fsx::resolve_loose(&root);
+    state_root_below(&base, repo_root)
+}
+
+/// Resolve and, when needed, migrate the state root below `base`,
+/// refusing any state directory that lies inside the repository.
+fn state_root_below(base: &Path, repo_root: &Path) -> Result<PathBuf, CliError> {
+    let root = fsx::resolve_loose(&base.join(STATE_DIR_NAME));
     let repo = fsx::resolve_loose(repo_root);
     if root == repo || root.starts_with(&repo) {
         return Err(CliError::Usage(format!(
@@ -125,7 +133,65 @@ pub fn state_root(repo_root: &Path) -> Result<PathBuf, CliError> {
             root.display()
         )));
     }
+    let legacy = fsx::resolve_loose(&base.join(LEGACY_STATE_DIR_NAME));
+    if legacy == repo || legacy.starts_with(&repo) {
+        // The legacy path can only lie inside the repository when it *is*
+        // the repository (or part of it); renaming it away would destroy
+        // the checkout, so refuse instead of migrating.
+        return Err(CliError::Usage(format!(
+            "refusing to migrate legacy state directory '{}': it lies \
+             inside the omp-topologies repository; set XDG_STATE_HOME to a \
+             private location outside the repository",
+            legacy.display()
+        )));
+    }
+    migrate_legacy_state_root(&legacy, &root)?;
     Ok(root)
+}
+
+/// One-time, conservative migration of the pre-0.4 `omp-topology` state
+/// directory into the `omp-profile` namespace.
+///
+/// A same-parent rename moves the directory atomically with its contents
+/// and permissions intact. When both namespaces already exist, or the
+/// legacy path is not a plain directory (a symlink or other non-directory
+/// object is never followed or moved), the migration fails with an
+/// actionable error and neither directory is modified.
+fn migrate_legacy_state_root(legacy: &Path, root: &Path) -> Result<(), CliError> {
+    let legacy_meta = match std::fs::symlink_metadata(legacy) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io_err(legacy, err)),
+    };
+    if !legacy_meta.file_type().is_dir() {
+        return Err(CliError::Usage(format!(
+            "refusing to migrate legacy state at '{}': it is not a plain \
+             directory; move it aside or migrate it manually, then retry",
+            legacy.display()
+        )));
+    }
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => Err(CliError::Usage(format!(
+            "both the legacy state directory '{}' and the current state \
+             directory '{}' exist; the installer state namespace moved from \
+             'omp-topology' to 'omp-profile' and the two cannot be merged \
+             automatically; no data was modified — move or merge one of the \
+             directories manually, then retry",
+            legacy.display(),
+            root.display()
+        ))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::fs::rename(legacy, root)
+            .map_err(|err| {
+                CliError::Usage(format!(
+                    "could not migrate legacy state directory '{}' to '{}': \
+                     {err}; no data was modified — move the directory \
+                     manually, then retry",
+                    legacy.display(),
+                    root.display()
+                ))
+            }),
+        Err(err) => Err(io_err(root, err)),
+    }
 }
 
 /// The per-agent state directory, keyed by percent-encoded resolved path.
@@ -221,7 +287,7 @@ pub fn load_manifest_at(path: &Path, repo_root: &Path) -> Result<Option<Json>, C
         crate::anchored::StrictRoot::Pinned(root) => Some(root),
         crate::anchored::StrictRoot::Absent => None,
         crate::anchored::StrictRoot::Symlink => {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "refusing to continue: the state directory '{}' is a symlink",
                 root_path.display()
             )));

@@ -11,9 +11,9 @@
 # Trust model (no unsigned fallback):
 #   - The release publishes SHA256SUMS and a detached RSA/SHA-256 signature
 #     SHA256SUMS.sig, made with the private key held only in the GitHub
-#     Actions secret OMP_TOPOLOGY_RELEASE_PRIVATE_KEY.
+#     Actions secret OMP_PROFILE_RELEASE_PRIVATE_KEY.
 #   - This script embeds the matching public key (also committed at
-#     keys/omp-topology-release-public.pem). It verifies SHA256SUMS.sig
+#     keys/omp-profile-release-public.pem). It verifies SHA256SUMS.sig
 #     first, then the selected asset's SHA-256 entry inside SHA256SUMS.
 #   - If any check fails, the script exits with an error and does not
 #     install or replace anything.
@@ -25,14 +25,14 @@
 #   curl -fsSL https://raw.githubusercontent.com/digi4care/omp-profile-installer/main/scripts/install-release.sh | sh
 #
 # Environment overrides:
-#   OMP_TOPOLOGY_VERSION   release tag to install (default: latest), e.g. v0.2.0
-#   OMP_TOPOLOGY_BIN_DIR   install directory (default: ~/.local/bin)
-#   OMP_TOPOLOGY_REPO      owner/repo override (default: digi4care/omp-profile-installer)
+#   OMP_PROFILE_VERSION   release tag to install (default: latest), e.g. v0.2.0
+#   OMP_PROFILE_BIN_DIR   install directory (default: ~/.local/bin)
+#   OMP_PROFILE_REPO      owner/repo override (default: digi4care/omp-profile-installer)
 set -eu
 
-REPO="${OMP_TOPOLOGY_REPO:-digi4care/omp-profile-installer}"
-VERSION="${OMP_TOPOLOGY_VERSION:-latest}"
-BIN_DIR="${OMP_TOPOLOGY_BIN_DIR:-$HOME/.local/bin}"
+REPO="${OMP_PROFILE_REPO:-digi4care/omp-profile-installer}"
+VERSION="${OMP_PROFILE_VERSION:-latest}"
+BIN_DIR="${OMP_PROFILE_BIN_DIR:-$HOME/.local/bin}"
 
 usage() {
     cat <<'EOF'
@@ -40,7 +40,7 @@ Usage: install-release.sh [--version TAG] [--bin-dir DIR]
 
   --version TAG   Release tag to install, e.g. v0.2.0 (default: latest).
   --bin-dir DIR   Install directory (default: ~/.local/bin, or
-                  $OMP_TOPOLOGY_BIN_DIR). Created if missing; no sudo used.
+                  $OMP_PROFILE_BIN_DIR). Created if missing; no sudo used.
 
 Supported platforms:
   Linux x86_64, macOS Intel (x86_64), macOS Apple Silicon (arm64)
@@ -157,7 +157,7 @@ curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmpdir/SHA256S
 
 # --- Signature verification (RSA/SHA-256, detached) --------------------------
 
-# Public key matching keys/omp-topology-release-public.pem. The release
+# Public key matching keys/omp-profile-release-public.pem. The release
 # workflow fails if this copy and the committed PEM drift apart.
 pubkey="$tmpdir/release-public.pem"
 cat > "$pubkey" <<'EOF'

@@ -3,7 +3,7 @@
 //! Unlike install, update never discovers profiles and never touches other
 //! installs: it loads the registry entry recorded under the given install
 //! ID and re-applies exactly that install (same agent directory, same
-//! profile, same topology) against the current source state.
+//! target profile, same profile package) against the current source state.
 //!
 //! Decision path, per install ID:
 //!
@@ -13,17 +13,17 @@
 //!   [`Freshness::UpToDate`] status mean the saved ref still resolves to
 //!   the recorded pin/digest: the command is a no-op without any clone or
 //!   checkout.
-//! * A manifest whose recorded topology disagrees with the registry entry
-//!   fails closed with an actionable error before any `--ref` validation,
-//!   status resolution, or source checkout — never after a cache write; a
-//!   missing manifest simply proceeds to reinstall.
+//! * A manifest whose recorded profile package disagrees with the
+//!   registry entry fails closed with an actionable error before any
+//!   `--ref` validation, status resolution, or source checkout — never
+//!   after a cache write; a missing manifest simply proceeds to reinstall.
 //! * A `--ref` override always resolves that ref and refreshes the
 //!   recorded ref — even when it resolves to the already-recorded commit.
 //! * A `--version` argument is an exact assertion on the resolved
-//!   topology's declared metadata version, validated before any registry
+//!   package's declared metadata version, validated before any registry
 //!   or target mutation; the up-to-date shortcut never applies when it is
 //!   given.
-//! * Every update parses the resolved topology's declared version as
+//! * Every update parses the resolved package's declared version as
 //!   strict SemVer (an invalid declaration fails closed before any
 //!   mutation), and an ownership manifest that records a valid installed
 //!   version rejects a lower resolved version as a downgrade — with or
@@ -32,8 +32,9 @@
 //!   version to compare, so it follows the upgrade path instead.
 //! * Otherwise the source is resolved (`resolve` with the persistent cache
 //!   root for a real run, an ephemeral checkout for `--dry-run`), the
-//!   topology is located in the checkout, and [`install::run`] re-applies
-//!   it with all output captured — nothing is printed directly.
+//!   profile package is located in the checkout, and [`install::run`]
+//!   re-applies it with all output captured — nothing is printed
+//!   directly.
 //!
 //! Before any real run mutates the target, the update precomputes every
 //! fallible piece of post-install metadata (the local overlay digest) so a
@@ -59,11 +60,11 @@ use std::path::Path;
 
 use crate::error::CliError;
 use crate::install;
+use crate::profile;
 use crate::registry::{self, RegistryEntry, SourceSpec};
-use crate::source::{self, TopologySource};
+use crate::source::{self, ProfileSource};
 use crate::state;
 use crate::status::{self, Freshness};
-use crate::topology;
 
 /// Cache checkouts retained per GitHub source beyond those still
 /// referenced by the registry (see [`source::prune_cache`]).
@@ -81,8 +82,8 @@ pub struct UpdateOptions<'a> {
     /// the new source, but the registry commits it only after the install
     /// lands; a failed update keeps the previously recorded source.
     pub source: Option<&'a str>,
-    /// Exact topology metadata version assertion: when given, the resolved
-    /// topology's declared `version` must equal this version exactly, checked
+    /// Exact profile metadata version assertion: when given, the resolved
+    /// package's declared `version` must equal this version exactly, checked
     /// before any registry or target mutation. This is never a range and is
     /// never compared against the previously recorded version. The CLI parses
     /// the flag as strict SemVer, so an unparsable value is rejected before
@@ -128,21 +129,21 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // the manifest would make install refuse mid-transaction anyway, and
     // nothing may be written first. A missing manifest is reinstall-safe
     // and proceeds; an unreadable manifest errors out of load_manifest.
-    let manifest_name = manifest_topology(&manifest_path, opts.state_anchor)?;
+    let manifest_name = manifest_profile_name(&manifest_path, opts.state_anchor)?;
     // A missing manifest is reinstall-safe: the install below
     // recreates it together with the managed files and config.
     let manifest_missing = manifest_name.is_none();
     match manifest_name {
         None => {}
-        Some(name) if name == entry.topology => {}
+        Some(name) if name == entry.profile => {}
         Some(other) => {
             return Err(CliError::Usage(format!(
                 "refusing to update install ID '{}': the ownership manifest in {} \
-                 records topology '{other}' but the registry expects '{}'; fix \
+                 records profile '{other}' but the registry expects '{}'; fix \
                  the mismatch manually, or remove and reinstall the install",
                 opts.install_id,
                 entry.agent_dir.display(),
-                entry.topology
+                entry.profile
             )));
         }
     }
@@ -152,12 +153,12 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // staging below keeps the old source until then), so a failed update
     // leaves the previously recorded source in place.
     let source_spec = match opts.source {
-        Some(spec) => TopologySource::parse(spec)?,
-        None => topology_source(&entry.source),
+        Some(spec) => ProfileSource::parse(spec)?,
+        None => profile_source(&entry.source),
     };
     let spec_text = source_spec.to_string();
     if let Some(reference) = &opts.reference
-        && matches!(source_spec, TopologySource::Local { .. })
+        && matches!(source_spec, ProfileSource::Local { .. })
     {
         return Err(CliError::Usage(format!(
             "--ref '{reference}' is only valid for 'github:' sources; local \
@@ -171,8 +172,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // recorded for a GitHub source never carries over onto a local source
     // switch: the local tree is used exactly as it is on disk.
     let effective_ref = match &source_spec {
-        TopologySource::GitHub { .. } => opts.reference.or(entry.git_ref.as_deref()),
-        TopologySource::Local { .. } => None,
+        ProfileSource::GitHub { .. } => opts.reference.or(entry.git_ref.as_deref()),
+        ProfileSource::Local { .. } => None,
     };
 
     // A source override always re-resolves and re-installs: the recorded
@@ -199,7 +200,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
             };
             out.push(format!(
                 "install ID '{}' is already up to date ({} at {pin})",
-                opts.install_id, entry.topology,
+                opts.install_id, entry.profile,
             ));
             return Ok(0);
         }
@@ -217,9 +218,9 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // Capture the resolved commit before anything can fail so every
     // cleanup path below can retain this exact checkout.
     let resolved_commit = checkout.commit.clone();
-    // find_topology resolves either a root package or one catalog entry;
+    // find_profile resolves either a root package or one catalog entry;
     // pass it the original source root.
-    let topology_dir = match topology::find_topology(&checkout.root, &entry.topology, true) {
+    let profile_dir = match profile::find_profile(&checkout.root, &entry.profile, true) {
         Ok(dir) => dir,
         Err(err) => {
             // A failed lookup must not leave the freshly fetched
@@ -240,7 +241,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // SemVer gate, before any registry or target mutation so every
     // refusal below leaves both untouched:
     //
-    // * The resolved topology's declared `version` must be strict SemVer;
+    // * The resolved package's declared `version` must be strict SemVer;
     //   an unparsable declaration fails closed instead of being compared
     //   ad hoc. A requested `--version` must be strict SemVer too, and —
     //   as before — must equal the declared version exactly (an assertion,
@@ -248,13 +249,13 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // * An ownership manifest that records a valid installed version must
     //   not be downgraded: a lower resolved version is refused with both
     //   versions named. A manifest that predates version recording (no
-    //   `topology_version`) has nothing to compare against and proceeds.
+    //   `profile_version`) has nothing to compare against and proceeds.
     // * An installed version that is present but unusable — a non-string
     //   value, or a string that is not valid SemVer — fails closed with
     //   [`CliError::Manifest`]: installs always record strict SemVer here,
     //   so such a manifest was edited or corrupted, and ordering against
     //   it would be guesswork. The refusal names the install ID, the
-    //   `topology_version` field, and the offending value, and happens
+    //   `profile_version` field, and the offending value, and happens
     //   before any registry or target mutation.
     let manifest = match state::load_manifest_at(&manifest_path, opts.state_anchor) {
         Ok(manifest) => manifest,
@@ -270,8 +271,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
             return Err(err);
         }
     };
-    let declared = match topology::topology_metadata(&topology_dir) {
-        Ok(meta) => topology::meta_version(&meta),
+    let declared = match profile::profile_metadata(&profile_dir) {
+        Ok(meta) => profile::meta_version(&meta),
         Err(err) => {
             if !opts.dry_run {
                 prune_source_cache(
@@ -295,11 +296,11 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
                     out,
                 );
             }
-            return Err(CliError::Topology(format!(
-                "refusing to update install ID '{}': topology '{}' declares version \
+            return Err(CliError::Profile(format!(
+                "refusing to update install ID '{}': profile '{}' declares version \
                  '{declared}', which is not valid SemVer ({err}); fix the \
-                 topology's topology.yml before updating",
-                opts.install_id, entry.topology
+                 profile's config.yml before updating",
+                opts.install_id, entry.profile
             )));
         }
     };
@@ -316,14 +317,20 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
         }
         return Err(CliError::Usage(format!(
             "refusing to update install ID '{}': requested version \
-             '{expected}' but topology '{}' declares version \
+             '{expected}' but profile '{}' declares version \
              '{declared}' at source '{spec_text}'; pass the declared \
              version or drop --version to accept it",
-            opts.install_id, entry.topology
+            opts.install_id, entry.profile
         )));
     }
     if let Some(manifest) = manifest.as_ref()
-        && let Some(recorded) = manifest.get("topology_version")
+        && let Some(recorded) = manifest
+            .get("profile_version")
+            // Manifests written before v0.4.0 record the package version
+            // as `topology_version`; read that legacy spelling so
+            // pre-upgrade installs keep their downgrade guard, and the
+            // update's manifest rewrite persists the current key.
+            .or_else(|| manifest.get("topology_version"))
     {
         let installed = match recorded {
             serde_json::Value::String(raw) => match semver::Version::parse(raw) {
@@ -339,7 +346,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
                     }
                     return Err(CliError::Manifest(format!(
                         "refusing to update install ID '{}': the installed \
-                         manifest in {} records topology_version '{raw}', \
+                         manifest in {} records profile_version '{raw}', \
                          which is not valid SemVer ({err}); fix the \
                          installed manifest or remove and reinstall the \
                          install to replace the recorded version",
@@ -359,7 +366,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
                 }
                 return Err(CliError::Manifest(format!(
                     "refusing to update install ID '{}': the installed manifest \
-                     in {} records topology_version as {other}, which must \
+                     in {} records profile_version as {other}, which must \
                      be a SemVer string; fix the installed manifest or \
                      remove and reinstall the install to replace the \
                      recorded version",
@@ -380,8 +387,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
             return Err(CliError::Usage(format!(
                 "refusing to update install ID '{}': downgrade from installed \
                  version {installed} to source version {declared} at source \
-                 '{spec_text}'; reinstall a newer topology, or remove and \
-                 reinstall the install to replace the installed topology",
+                 '{spec_text}'; reinstall a newer profile, or remove and \
+                 reinstall the install to replace the installed profile",
                 opts.install_id
             )));
         }
@@ -396,8 +403,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // the checkout already carries; local drift by the fresh overlay
     // digest.
     let overlay_digest = match &source_spec {
-        TopologySource::Local { .. } => Some(source::overlay_digest(&topology_dir)?),
-        TopologySource::GitHub { .. } => None,
+        ProfileSource::Local { .. } => Some(source::overlay_digest(&profile_dir)?),
+        ProfileSource::GitHub { .. } => None,
     };
 
     // A replace-mode update swaps the whole active config: refuse before
@@ -407,7 +414,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // mutating, so ownership recorded in between still fails closed.
     if matches!(opts.config_mode, crate::config_mode::ConfigMode::Replace)
         && let Err(err) = install::preflight_replace_ownership(
-            &topology_dir,
+            &profile_dir,
             opts.state_anchor,
             &entry.agent_dir,
             &manifest_path,
@@ -430,8 +437,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
         let mut install_out = Vec::new();
         let code = match install::run(
             &install::InstallOptions {
-                topology: &entry.topology,
-                topology_root: &checkout.root,
+                profile: &entry.profile,
+                profile_root: &checkout.root,
                 state_anchor: opts.state_anchor,
                 agent_dir: Some(&agent_dir_text),
                 skills_dir: None,
@@ -469,15 +476,15 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // recorded; for local sources the fresh overlay digest is recorded.
     let mut intended = RegistryEntry::new(
         entry.agent_dir.clone(),
+        entry.target_profile.clone(),
         entry.profile.clone(),
-        entry.topology.clone(),
         registry_source(&source_spec),
         match &source_spec {
-            TopologySource::GitHub { .. } => opts
+            ProfileSource::GitHub { .. } => opts
                 .reference
                 .map(str::to_string)
                 .or_else(|| entry.git_ref.clone()),
-            TopologySource::Local { .. } => None,
+            ProfileSource::Local { .. } => None,
         },
         resolved_commit.clone(),
         overlay_digest,
@@ -557,7 +564,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
              state {state_text}); refusing to overwrite it",
             opts.install_id,
             current.agent_dir.display(),
-            current.topology,
+            current.profile,
         )));
     }
 
@@ -591,8 +598,8 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     let mut install_out = Vec::new();
     let code = match install::run(
         &install::InstallOptions {
-            topology: &entry.topology,
-            topology_root: &checkout.root,
+            profile: &entry.profile,
+            profile_root: &checkout.root,
             state_anchor: opts.state_anchor,
             agent_dir: Some(&agent_dir_text),
             skills_dir: None,
@@ -677,11 +684,11 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // new source (including this install's fresh commit) are what the
     // prune below must keep.
     let mut referenced = BTreeSet::new();
-    if let TopologySource::GitHub { .. } = source_spec {
+    if let ProfileSource::GitHub { .. } = source_spec {
         referenced.extend(
             doc.aliases
                 .values()
-                .filter(|other| topology_source(&other.source) == source_spec)
+                .filter(|other| profile_source(&other.source) == source_spec)
                 .filter_map(|other| other.resolved_commit.clone()),
         );
     }
@@ -690,14 +697,14 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     out.push(format!(
         "updated install ID '{}' ({} at {})",
         opts.install_id,
-        entry.topology,
+        entry.profile,
         entry.agent_dir.display()
     ));
 
     // Bounded cache cleanup for this GitHub source only, after the
     // successful registry mutation; a prune failure is a warning, never a
     // failure of the update itself.
-    if let TopologySource::GitHub { .. } = source_spec {
+    if let ProfileSource::GitHub { .. } = source_spec {
         let cache_root = state::state_root(opts.state_anchor)?.join("sources");
         if let Err(exc) = source::prune_cache(
             &cache_root,
@@ -728,19 +735,19 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
 /// line in `out`, never a change to the command's result; local sources
 /// and dry-run checkouts never reach here.
 fn prune_source_cache(
-    source_spec: &TopologySource,
+    source_spec: &ProfileSource,
     resolved_commit: Option<&str>,
     state_anchor: &Path,
     out: &mut Vec<String>,
 ) {
-    if !matches!(source_spec, TopologySource::GitHub { .. }) {
+    if !matches!(source_spec, ProfileSource::GitHub { .. }) {
         return;
     }
     let mut referenced: BTreeSet<String> = match registry::load_registry(state_anchor) {
         Ok(doc) => doc
             .aliases
             .values()
-            .filter(|other| topology_source(&other.source) == *source_spec)
+            .filter(|other| profile_source(&other.source) == *source_spec)
             .filter_map(|other| other.resolved_commit.clone())
             .collect(),
         Err(exc) => {
@@ -776,42 +783,42 @@ fn prune_source_cache(
     }
 }
 
-/// The topology name recorded in the given ownership manifest, if a
+/// The profile package name recorded in the given ownership manifest, if a
 /// manifest exists. Purely local and read-only — this is the same probe
 /// `status::manifest_status` performs, split out so update can refuse a
 /// mismatched manifest before any network or cache activity. A missing
 /// manifest yields `None` (reinstall-safe); an unreadable manifest is a
 /// hard error from `state::load_manifest_at`.
-fn manifest_topology(
+fn manifest_profile_name(
     manifest_path: &Path,
     state_anchor: &Path,
 ) -> Result<Option<String>, CliError> {
     let Some(manifest) = state::load_manifest_at(manifest_path, state_anchor)? else {
         return Ok(None);
     };
-    Ok(topology::manifest_topology(&manifest).map(str::to_string))
+    Ok(profile::manifest_profile(&manifest).map(str::to_string))
 }
 
 /// Map the resolver's source type back onto the registry's recorded
 /// source spec; both are the same `github:`/local pair of shapes.
-fn registry_source(source: &TopologySource) -> SourceSpec {
+fn registry_source(source: &ProfileSource) -> SourceSpec {
     match source {
-        TopologySource::GitHub { owner, repo } => SourceSpec::GitHub {
+        ProfileSource::GitHub { owner, repo } => SourceSpec::GitHub {
             owner: owner.clone(),
             repo: repo.clone(),
         },
-        TopologySource::Local { path } => SourceSpec::Local { path: path.clone() },
+        ProfileSource::Local { path } => SourceSpec::Local { path: path.clone() },
     }
 }
 
 /// Map the registry's recorded source spec onto the resolver's source
 /// type; both are the same `github:`/local pair of shapes.
-fn topology_source(spec: &SourceSpec) -> TopologySource {
+fn profile_source(spec: &SourceSpec) -> ProfileSource {
     match spec {
-        SourceSpec::GitHub { owner, repo } => TopologySource::GitHub {
+        SourceSpec::GitHub { owner, repo } => ProfileSource::GitHub {
             owner: owner.clone(),
             repo: repo.clone(),
         },
-        SourceSpec::Local { path } => TopologySource::Local { path: path.clone() },
+        SourceSpec::Local { path } => ProfileSource::Local { path: path.clone() },
     }
 }

@@ -28,7 +28,7 @@
 //!   `O_NOFOLLOW` and NEVER follow a symlink component, not even one
 //!   whose target stays inside the pinned root: a raced parent swap fails
 //!   the walk instead of redirecting the write. The approved
-//!   main→profile topology links are resolved by `Roots` /
+//!   main→profile links are resolved by `Roots` /
 //!   `resolve_declared_at` / `ResolvedAt`, which re-pin the link target
 //!   explicitly — never by generic walk following. The final component is
 //!   never followed by any mutation (`O_NOFOLLOW` /
@@ -277,7 +277,7 @@ impl RootFd {
     /// Descend to the real directory at `rel` below this root. EVERY
     /// component must be a real directory opened `O_NOFOLLOW`; a symlink
     /// component at any position (including the final one) fails closed
-    /// with `ELOOP` instead of being followed. The approved topology
+    /// with `ELOOP` instead of being followed. The approved profile
     /// links are resolved by `Roots` / `resolve_declared_at` /
     /// `ResolvedAt`, never by generic walk following.
     pub fn open_subdir(&self, rel: &Path) -> Result<RootFd, SubdirError> {

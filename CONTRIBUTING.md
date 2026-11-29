@@ -1,15 +1,15 @@
 # Contributing
 
-Contributions should be focused, evidence-backed, and easy to review. Keep changes within the agreed scope; do not combine unrelated fixes or silently broaden a topology's behavior.
+Contributions should be focused, evidence-backed, and easy to review. Keep changes within the agreed scope; do not combine unrelated fixes or silently broaden a profile package's behavior.
 
 ## Before changing files
 
-- Read the relevant topology, its `topology.yml`, agent rules, and charter skills. Reuse established conventions.
+- Read the relevant profile package, its `config.yml`, agent rules, and charter skills. Reuse established conventions.
 - For behavior or policy changes, identify the user-visible problem and the acceptance criteria the change must satisfy. Ask the maintainer when scope or a material decision is unclear; do not resolve it by assumption.
-- Keep topology-specific changes in the relevant standalone profile repository or external legacy package. For profile package creation, use the single authoring kit at [`omp-profile-example/README.md`](omp-profile-example/README.md).
+- Keep package-specific changes in the relevant standalone profile repository or external catalog package. For profile package creation, use the single authoring kit at [`omp-profile-example/README.md`](omp-profile-example/README.md).
 - Do not edit generated or unrelated files. Preserve existing user changes and report any unrelated workspace state you encounter.
 
-## Adding or changing a topology package
+## Adding or changing a profile package
 
 Use [`omp-profile-example/README.md`](omp-profile-example/README.md) as the single entry point for the package specification, copyable example, README template, and validation instructions. Keep profile-specific design documents in the owning profile repository's `docs/` directory.
 
@@ -19,7 +19,7 @@ Use [`omp-profile-example/README.md`](omp-profile-example/README.md) as the sing
 - Make the smallest complete change that satisfies the agreed scope. Avoid new dependencies and abstractions unless required.
 - Choose checks that exercise the changed behavior. The installer contract
   suite lives in `tests/installer.rs`; the focused run for installer and
-  topology-discovery changes is:
+  profile-discovery changes is:
 
   ```sh
   cargo test --locked --test installer
@@ -38,15 +38,15 @@ Use [`omp-profile-example/README.md`](omp-profile-example/README.md) as the sing
 - This installer repository's `.github/workflows/rust-gates.yml` runs
   `scripts/rust-gates.sh` only when a PR changes Rust inputs (Rust sources,
   Cargo manifests or lockfile, the toolchain file, `.cargo/`, or the gate
-  script/workflow itself). It does not validate external topology payloads.
-  There is no bundled catalog workflow; validate legacy catalog changes using
+  script/workflow itself). It does not validate external profile payloads.
+  There is no bundled catalog workflow; validate catalog changes using
   the applicable checks for the external source repository.
 
   CI never replaces local verification: run the applicable checks locally
   before opening the PR and report them in the PR description. A job that
   skipped its domain gates is not evidence for that domain.
 
-- For topology or prompt changes, inspect the resulting files and compare them with the source topology or approved requirements as applicable. Do not claim tests, installation, or runtime behavior were verified unless those checks were actually run.
+- For profile package or prompt changes, inspect the resulting files and compare them with the source package or approved requirements as applicable. Do not claim tests, installation, or runtime behavior were verified unless those checks were actually run.
 - In reports and documentation, distinguish verified results from implementation-reported claims, assumptions, pending work, and unverified criteria. A passing narrow check proves only the behavior it exercised.
 - Update `CHANGELOG.md` for user-visible changes when appropriate. Do not change versions or release metadata unless the change requires it.
 

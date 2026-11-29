@@ -8,7 +8,7 @@
 //! `SHA256SUMS.sig` over that manifest. The archive is verified against
 //! the signed manifest entry for the exact name downloaded. The public
 //! half of the release key
-//! is committed at `keys/omp-topology-release-public.pem` and embedded in
+//! is committed at `keys/omp-profile-release-public.pem` and embedded in
 //! the binary at compile time; the private key exists only in the GitHub
 //! Actions secret. There is no unsigned fallback.
 //!
@@ -63,7 +63,7 @@ const REPO: &str = "digi4care/omp-profile-installer";
 
 /// Public half of the release signing key, committed in the repository and
 /// embedded at compile time so an installed binary needs no checkout.
-const RELEASE_KEY_PEM: &str = include_str!("../keys/omp-topology-release-public.pem");
+const RELEASE_KEY_PEM: &str = include_str!("../keys/omp-profile-release-public.pem");
 
 /// GitHub API endpoint for the latest release (HTTPS only).
 const LATEST_RELEASE_API: &str =
@@ -173,7 +173,7 @@ pub fn run(
 
     // 2. Verify the detached RSA/SHA-256 signature against the embedded
     //    committed public key. No unsigned fallback exists.
-    let key_path = work.path.join("omp-topology-release-public.pem");
+    let key_path = work.path.join("omp-profile-release-public.pem");
     fs::write(&key_path, RELEASE_KEY_PEM).map_err(|err| io_err(&key_path, err))?;
     set_private_file(&key_path)?;
     run_tool_checked(
@@ -190,7 +190,7 @@ pub fn run(
         "verify the SHA256SUMS signature",
     )?;
     lines.push(
-        "verified SHA256SUMS signature against keys/omp-topology-release-public.pem".to_string(),
+        "verified SHA256SUMS signature against keys/omp-profile-release-public.pem".to_string(),
     );
 
     // 3. Verify the archive against the signed manifest entry.
