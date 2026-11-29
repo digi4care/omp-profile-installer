@@ -10,6 +10,15 @@ on:
         type: string
         required: false
         default: "."
+      installer-ref:
+        description: >-
+          Git ref of digi4care/omp-profile-installer to check out for the
+          CLI used to validate the package. External standalone profile
+          repos should leave the default so they always run against the
+          latest main; in-repo callers pass the PR merge revision.
+        type: string
+        required: false
+        default: "main"
 
 permissions:
   contents: read
@@ -30,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: digi4care/omp-profile-installer
-          ref: main
+          ref: ${{ inputs.installer-ref }}
           path: _installer
           persist-credentials: false
 

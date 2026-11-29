@@ -194,7 +194,6 @@ fn local_named_topology_source(
     source
 }
 
-
 #[cfg(unix)]
 fn run_cli_with_fake_omp(
     temp: &TestDir,
@@ -1833,7 +1832,11 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
     let packages = listing["topologies"]
         .as_array()
         .expect("list output omitted the package array");
-    assert_eq!(packages.len(), 1, "list should expose only the example package");
+    assert_eq!(
+        packages.len(),
+        1,
+        "list should expose only the example package"
+    );
     assert_eq!(packages[0]["name"], "omp-profile-example");
     assert_eq!(packages[0]["version"], "1.0.0");
     assert_eq!(
@@ -1883,17 +1886,18 @@ fn list_and_install_resolve_root_level_topology_source() {
         .expect("failed to write root-level package payload");
 
     let source_arg = source.to_str().expect("local source path is not UTF-8");
-    let listing = run_cli_without_agent_dir(
-        &temp,
-        &["list", "--source", source_arg, "--json"],
-    );
+    let listing = run_cli_without_agent_dir(&temp, &["list", "--source", source_arg, "--json"]);
     assert_success(&listing);
     let listing: serde_json::Value =
         serde_json::from_slice(&listing.stdout).expect("list output is not valid JSON");
     let packages = listing["topologies"]
         .as_array()
         .expect("list output omitted the package array");
-    assert_eq!(packages.len(), 1, "list should expose only the root package");
+    assert_eq!(
+        packages.len(),
+        1,
+        "list should expose only the root package"
+    );
     assert_eq!(packages[0]["name"], "root-package-contract");
     assert_eq!(packages[0]["version"], "1.0.0");
 
@@ -2333,7 +2337,9 @@ fn install_rejects_an_identical_but_unowned_topology_file() {
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     fs::write(&config, original_config).expect("failed to seed config.yml");
 
-    let source = default_legacy_source(&temp).join("topologies").join(TOPOLOGY)
+    let source = default_legacy_source(&temp)
+        .join("topologies")
+        .join(TOPOLOGY)
         .join("agent/agents/marketing.md");
     let source_bytes = fs::read(source).expect("failed to read fixture topology source file");
     let collision = agent_dir.join("agents/marketing.md");

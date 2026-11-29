@@ -21,3 +21,6 @@ jobs:
     uses: ./.github/workflows/profile-package.yml
     with:
       package-root: omp-profile-example/profile
+      # Validate with the PR merge revision of the installer so CLI behavior
+      # changes in this repo are gated against the nested example package.
+      installer-ref: ${{ github.sha }}

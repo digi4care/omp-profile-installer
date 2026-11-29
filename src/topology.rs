@@ -4,7 +4,6 @@
 //! `agent/`) or a legacy catalog containing `topologies/<name>/` packages.
 //! Resolution and cache management live in `source.rs`.
 
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +13,6 @@ use crate::error::{CliError, io_err};
 use crate::fsx;
 use crate::value::{self, Value};
 use crate::yamlwork;
-
 
 /// The topology tree with every component beneath `tree_root` validated as
 /// a real, non-symlink directory entry.
@@ -263,7 +261,11 @@ pub fn list_topologies(tree_root: &Path) -> Result<Vec<(String, String, String)>
             let version = meta_version(&meta);
             results.push((
                 name,
-                if version.is_empty() { "?".to_string() } else { version },
+                if version.is_empty() {
+                    "?".to_string()
+                } else {
+                    version
+                },
                 model_field(&meta, "description")
                     .map(|value| value::display_metadata(Some(value)))
                     .unwrap_or_default(),

@@ -1553,8 +1553,18 @@ fn checked_in_digital_product_studio_alias_collisions_fail_closed_in_both_orders
         &[("RULES.md", b"collision fixture rules\n")],
     );
     for (first_topology, first_alias, second_topology, second_alias) in [
-        ("collision-a", "collision-a-owner", "collision-b", "collision-b-owner"),
-        ("collision-b", "collision-b-owner", "collision-a", "collision-a-owner"),
+        (
+            "collision-a",
+            "collision-a-owner",
+            "collision-b",
+            "collision-b-owner",
+        ),
+        (
+            "collision-b",
+            "collision-b-owner",
+            "collision-a",
+            "collision-a-owner",
+        ),
     ] {
         let temp = TestDir::new();
         let agent_dir = temp.0.join("shared-agent");

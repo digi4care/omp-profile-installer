@@ -1355,10 +1355,12 @@ fn completion_script(temp: &TestDir, shell: &str, script_path: &Path) {
 
 fn completion_runtime_path(temp: &TestDir) -> std::ffi::OsString {
     let binary = Path::new(env!("CARGO_BIN_EXE_omp-profile"));
-    let mut entries = vec![binary
-        .parent()
-        .expect("CLI binary has no parent")
-        .to_path_buf()];
+    let mut entries = vec![
+        binary
+            .parent()
+            .expect("CLI binary has no parent")
+            .to_path_buf(),
+    ];
     entries.extend([temp.0.join("bin"), temp.0.join("doctor-bin")]);
     if let Some(path) = std::env::var_os("PATH") {
         entries.extend(std::env::split_paths(&path));
@@ -1389,7 +1391,6 @@ fn shell_command(temp: &TestDir, shell: &str, script: &Path, line: &str) -> Comm
         .env("ZDOTDIR", temp.0.join("zsh-home"));
     command
 }
-
 
 fn zsh_completion_candidates(temp: &TestDir, script: &Path, line: &str) -> String {
     let zsh_dir = temp.0.join("zsh-fpath");
@@ -1826,9 +1827,7 @@ fn completion_update_ref_tracks_effective_source_for_all_shells() {
             "explicit GitHub source override",
         ),
         (
-            format!(
-                "omp-profile update --install-id doctor-profile --source {source_arg} "
-            ),
+            format!("omp-profile update --install-id doctor-profile --source {source_arg} "),
             false,
             "explicit local source override",
         ),
@@ -2489,9 +2488,8 @@ fn fish_noninteractive_completion_preserves_newline_in_completed_argument() {
     completion_script(&temp, "fish", &script);
 
     let control_source = source_roots[0].to_string_lossy();
-    let control_line = format!(
-        "omp-profile install --topology cli-contract-fixture --source '{control_source}' "
-    );
+    let control_line =
+        format!("omp-profile install --topology cli-contract-fixture --source '{control_source}' ");
     let control = shell_completion_candidates(&temp, "fish", &script, &control_line);
     assert!(
         completion_has_candidate(&control, "--config-replace"),
@@ -2503,9 +2501,8 @@ fn fish_noninteractive_completion_preserves_newline_in_completed_argument() {
     );
 
     let newline_source = source_roots[1].to_string_lossy();
-    let newline_line = format!(
-        "omp-profile install --topology cli-contract-fixture --source '{newline_source}' "
-    );
+    let newline_line =
+        format!("omp-profile install --topology cli-contract-fixture --source '{newline_source}' ");
     let newline_candidates = shell_completion_candidates(&temp, "fish", &script, &newline_line);
     assert!(
         !completion_has_candidate(&newline_candidates, "--config-precedence"),
