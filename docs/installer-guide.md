@@ -155,18 +155,25 @@ anything is mutated — including in a `--dry-run` that would create them.
    `--install-id`.
 2. **Executable collision (shell alias).** If `--alias C` is requested and
    an **executable file** named exactly `C` exists on your `PATH`, the
-   install stops before touching the target or the profile. The error names
-   the alias and the colliding executable path and suggests choosing
-   another `--alias`. The install ID is *not* checked against `PATH`: it is
-   an internal registry key and never becomes a command, so an install ID
-   that happens to match a `PATH` executable name is allowed.
+   install stops before touching the target or the profile — unless the
+   install qualifies as an upsert of an existing install ID (see below).
+   The error names the alias and the colliding executable path and
+   suggests choosing another `--alias`. The install ID is *not* checked
+   against `PATH`: it is an internal registry key and never becomes a
+   command, so an install ID that happens to match a `PATH` executable
+   name is allowed.
 
-An install under an **already-registered** install ID for the same target
-and topology is an intentional upsert, not a collision: it is not
-re-checked against the `PATH` and proceeds normally. `update` remains the
-normal workflow for refreshing an existing install, and `remove` and
-`status` are unchanged by this preflight — all three only ever touch an
-install ID the registry already holds.
+An install under an **already-registered** install ID for the same
+topology and the same resolved target is an intentional upsert, not a
+collision. For a qualifying upsert, a requested `--alias` whose name
+collides with an executable on `PATH` is tolerated — including when that
+alias is newly supplied and was never set by an earlier install — and the
+install proceeds normally. A colliding `--alias` is refused only when the
+install does not qualify as an upsert: a new install ID, a different
+topology, or a different target. `update` remains the normal workflow for
+refreshing an existing install, and `remove` and `status` are unchanged by
+this preflight — all three only ever touch an install ID the registry
+already holds.
 
 Scope of the executable check:
 
@@ -180,7 +187,7 @@ Scope of the executable check:
 ### Worked example: an existing `teddy` command
 
 Say you have an executable at `/home/digi4care/.local/bin/teddy` (some
-unrelated app), and you want the `digital-product-studio` topology in an
+unrelated app), and you want the `omp-profile-example` topology in an
 OMP profile named `teddy`:
 
 ```sh
