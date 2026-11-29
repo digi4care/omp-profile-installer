@@ -1,15 +1,9 @@
-# Validates the nested example profile package by reusing the reusable
-# profile-package workflow, so pull requests touching only
-# omp-profile-example/profile/ are still gated. Keep this in sync with the
-# paths filter in rust-gates.yml, which skips non-Rust changes.
+# Run package validation for every pull request so it can serve as a required
+# branch-protection check, including PRs that do not touch the example files.
 name: Example profile package validation
 
 on:
   pull_request:
-    paths:
-      - omp-profile-example/profile/**
-      - .github/workflows/profile-package.yml
-      - .github/workflows/profile-example.yml
 
 permissions:
   contents: read
