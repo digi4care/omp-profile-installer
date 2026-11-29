@@ -1,0 +1,108 @@
+name: Profile package validation
+
+on:
+  workflow_call:
+    inputs:
+      package-root:
+        description: >-
+          Path to the profile package inside the calling repository.
+          Defaults to the repository root for standalone profile repos.
+        type: string
+        required: false
+        default: "."
+      installer-ref:
+        description: >-
+          Git ref of digi4care/omp-profile-installer to check out for the
+          CLI used to validate the package. External standalone profile
+          repos should leave the default so they always run against the
+          latest main; in-repo callers pass the PR merge revision.
+        type: string
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: profile-package
+    runs-on: ubuntu-latest
+    env:
+      # Absolute path to the package being validated. _installer is always
+      # checked out at the workspace root, independent of this root.
+      PACKAGE_DIR: ${{ github.workspace }}/${{ inputs.package-root }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: digi4care/omp-profile-installer
+          ref: ${{ inputs.installer-ref }}
+          path: _installer
+          persist-credentials: false
+
+      - name: Set up Rust to run installer CLI smoke checks
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Verify required package files
+        run: |
+          set -eu
+          for file in README.md topology.yml CHANGELOG.md; do
+            if [ ! -f "$PACKAGE_DIR/$file" ]; then
+              echo "missing required package file at package root: $file" >&2
+              exit 1
+            fi
+          done
+          if [ ! -d "$PACKAGE_DIR/agent" ]; then
+            echo "missing required package directory at package root: agent/" >&2
+            exit 1
+          fi
+
+      - name: Verify listed profile metadata
+        run: |
+          set -eu
+          cargo run --locked --manifest-path _installer/Cargo.toml -- \
+            list --source "$PACKAGE_DIR" --json > "$RUNNER_TEMP/profile-list.json"
+          ruby -ryaml -rdate -rjson -rbigdecimal -e '
+            # Mirror src/value.rs::display_metadata so the strings compared
+            # here match what the installer CLI renders into the manifest:
+            # missing/null/map => "", booleans as Python True/False,
+            # integers decimal, integral floats with one decimal, strings
+            # unchanged, arrays recursively joined by ", ".
+            def render(value)
+              case value
+              when nil, Hash then ""
+              when Array then value.map { |item| render(item) }.join(", ")
+              when true, false then value ? "True" : "False"
+              when Integer then value.to_s
+              # Rust f64::to_string never uses scientific notation; Ruby
+              # Float#to_s does for small/large magnitudes (e.g. 0.00001
+              # becomes "1.0e-05"), so expand it to plain decimal. Ruby
+              # has no Float#fract; an integral float equals its truncate.
+              when Float then value == value.truncate ? format("%.1f", value) : plain_float(value)
+              else value.to_s
+              end
+            end
+            def plain_float(value)
+              s = value.to_s
+              s.match?(/e/i) ? BigDecimal(s).to_s("F") : s
+            end
+            manifest = YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml")), permitted_classes: [Date, Time])
+            abort "topology.yml must be a mapping" unless manifest.is_a?(Hash)
+            expected = %w[name version description].to_h { |key| [key, render(manifest[key])] }
+            entries = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/profile-list.json")).fetch("topologies", [])
+            abort "expected exactly one listed profile, got #{entries.length}" unless entries.length == 1
+            expected.each do |key, value|
+              abort "listed #{key} mismatch: expected #{value.inspect}, got #{entries[0][key].inspect}" unless entries[0][key] == value
+            end
+          '
+
+      - name: Dry-run profile installation
+        run: |
+          set -eu
+          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml"))).fetch("name")')"
+          cargo run --locked --manifest-path _installer/Cargo.toml -- \
+            install -t "$slug" --source "$PACKAGE_DIR" --dry-run \
+            --agent-dir "$RUNNER_TEMP/agent"
