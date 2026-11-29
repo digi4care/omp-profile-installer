@@ -75,9 +75,10 @@ and signature-verified self-update — with no server to run and no sudo require
 `omp-profile list --source <source>` reads installable packages from either
 a root-level `topology.yml` + `agent/` package or a legacy
 `topologies/<name>/topology.yml` entry in an explicitly selected source.
-The installer repository includes profiles under `topologies/`; select it
-explicitly with `--source` to list or install those profiles. Output includes
-name, version, and description, with `--json` for machine-readable output.
+The installer repository bundles no topology catalog; from a checkout, its
+example package at `omp-profile-example/profile/` is a valid local source.
+Output includes name, version, and description, with `--json` for
+machine-readable output.
 
 </td>
 <td width="33%" valign="top">
@@ -209,8 +210,8 @@ installed files and prior config values. A cross-agent install registry lives
 under the XDG state root. One install request flows like this:
 
 ```
-$ omp-profile install -t digital-product-studio \
-    --source github:digi4care/omp-profile-installer --profile digital-product-studio
+$ omp-profile install -t omp-profile-example \
+    --source ./omp-profile-example/profile --profile example
         │
         ▼
 src/main.rs       clap parse; resolve target profile via
@@ -260,25 +261,28 @@ curl -fsSL https://raw.githubusercontent.com/digi4care/omp-profile-installer/mai
 > running it. Until a signed release exists, run the CLI from a checkout
 > instead (`cargo run -- <args>`), as shown below.
 
-Once the CLI is available, discover and install a topology into an OMP profile:
+Once the CLI is available, discover and install a topology into an OMP
+profile. The commands below use the example package bundled in this
+repository, so run them from a checkout; any standalone profile repository
+(root-level `topology.yml` + `agent/`) also works as a
+`--source github:OWNER/REPO`:
 
 ```sh
-# List installable topologies in a source (an installed binary has no
-# checkout, so pass the source explicitly)
-omp-profile list --source github:digi4care/omp-profile-installer
+# List installable topologies in a source
+omp-profile list --source ./omp-profile-example/profile
 
 # Preview the plan; change nothing
-omp-profile install -t digital-product-studio \
-  --source github:digi4care/omp-profile-installer \
-  --profile digital-product-studio --dry-run
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile example --dry-run
 
-# Apply it, optionally also creating a `studio` shell command that runs
-# OMP with this profile (via `omp --profile digital-product-studio
-# --alias studio`), then start OMP with that profile
-omp-profile install -t digital-product-studio \
-  --source github:digi4care/omp-profile-installer \
-  --profile digital-product-studio --alias studio
-omp --profile digital-product-studio
+# Apply it, optionally also creating an `example` shell command that runs
+# OMP with this profile (via `omp --profile example --alias example`),
+# then start OMP with that profile
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile example --alias example
+omp --profile example
 ```
 
 ### Diagnose a host and enable shell completion
@@ -313,23 +317,24 @@ fpath=(~/.zfunc $fpath)
 autoload -Uz compinit
 compinit
 ```
-Every `list` and `install` command requires an explicit `--source`. To use
-profiles bundled in this repository, select `--source .` from the checkout or
-`--source github:digi4care/omp-profile-installer`. Prefix commands with
-`cargo run --` when using the CLI from a checkout. A source can be a standalone
-profile repository or a catalog:
+Every `list` and `install` command requires an explicit `--source`; this
+repository bundles no topology catalog and the CLI picks no source
+implicitly. Prefix commands with `cargo run --` when using the CLI from a
+checkout. A source can be a standalone profile repository or a legacy
+catalog:
 
 ```sh
-# List from the installer repository
+# From a checkout, list the bundled example package
 git clone https://github.com/digi4care/omp-profile-installer.git
 cd omp-profile-installer
-cargo run -- list --source github:digi4care/omp-profile-installer
+cargo run -- list --source ./omp-profile-example/profile
 
-# A standalone profile package can be listed and installed directly by path:
-omp-profile list --source /path/to/omp-profile-digital-product-studio
-omp-profile install -t digital-product-studio \\
-  --source /path/to/omp-profile-digital-product-studio \\
-  --profile digital-product-studio
+# A standalone profile repository keeps topology.yml and agent/ at its
+# root, so it resolves as a github: source or a local path:
+omp-profile list --source github:OWNER/REPO
+omp-profile install -t your-profile-slug \
+  --source /path/to/your-profile-repo \
+  --profile your-profile-slug
 ```
 
 More guidance: [docs/installer-guide.md](docs/installer-guide.md) (how the installer
@@ -346,10 +351,12 @@ verification).
 
 The day-to-day lifecycle is `list → install → status → update → remove`:
 
-1. **Discover.** `omp-profile list --source github:digi4care/omp-profile-installer`
+1. **Discover.** `omp-profile list --source ./omp-profile-example/profile`
    prints each installable topology's name, version, and description as declared
-   in its manifest. `omp-profile profiles list` shows the profiles found under
-   `~/.omp` and the installs managed under each.
+   in its manifest (run from a checkout; any standalone profile repository
+   works the same way via `github:OWNER/REPO`). `omp-profile profiles list`
+   shows the profiles found under `~/.omp` and the installs managed under
+   each.
 2. **Preview.** `install --dry-run` prints the planned changes (`would write: ...`,
    including paths that go through a supported profile symlink) and exits 0
    without touching the target, the registry, or the cache. Profile resolution
@@ -548,6 +555,8 @@ local Docker runs only; GitHub-hosted CI caches separately and is unchanged.
 │   ├── self_update.rs       # signature-verified in-place self-update
 │   ├── config_mode.rs       # candidate / merge / replace config handling
 │   └── anchored/            # descriptor-anchored FS (the only unsafe boundary)
+├── omp-profile-example/     # authoring kit; its profile/ child is a demo
+│                            #   package usable as a local --source
 ├── docs/                    # contributor templates and project-wide notes
 └── .github/workflows/       # release automation and Rust PR gates
 ```
@@ -558,8 +567,8 @@ installer repository bundles no topology catalog. The installer also supports
 legacy catalog packages at `topologies/<slug>/topology.yml` when that layout
 is present in an explicitly selected external source. Select a package by its
 declared manifest name with `-t <slug>`, and identify its source with
-`--source`. The installer repository (formerly `digi4care/omp-topologies`) remains supported
-as a source; no marketplace integration is implied.
+`--source`. The example package under `omp-profile-example/profile/` is a
+valid local source from a checkout; no marketplace integration is implied.
 
 A topology payload is a package root containing a `topology.yml` manifest
 (`name`, `version`, `description`, `installable: true`, optional `profile`)

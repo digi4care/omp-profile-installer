@@ -7,10 +7,11 @@ is predictable before you run it.
 ## The five things an install touches
 
 - **Topology** — a versioned, self-contained package in a source. A standalone
-  profile repository has `topology.yml` and `agent/` at its root; a catalog
-  uses `topologies/<name>/` with the same manifest and payload. The installer
-  repository includes catalog profiles under `topologies/`; select the source
-  explicitly because the CLI does not choose one implicitly.
+  profile repository has `topology.yml` and `agent/` at its root; a legacy
+  catalog uses `topologies/<name>/` with the same manifest and payload. The
+  installer repository bundles no catalog; from a checkout, its example
+  package at `omp-profile-example/profile/` is a valid local source. Select
+  the source explicitly because the CLI does not choose one implicitly.
 - **OMP profile** — a named OMP configuration (e.g. `digital-product-studio`).
   OMP itself selects a profile; `omp --profile <name>` starts OMP with that
   profile.
@@ -72,11 +73,11 @@ then.
 a second step, asks OMP to create the shell shortcut:
 
 ```sh
-omp-profile install -t digital-product-studio \
-  --profile digital-product-studio --alias studio \
-  --source github:digi4care/omp-profile-installer
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile example --alias example
 # topology install commits, then the installer runs:
-#   omp --profile digital-product-studio --alias studio
+#   omp --profile example --alias example
 # and captures OMP's output.
 ```
 
@@ -100,11 +101,15 @@ omp-profile install -t digital-product-studio \
   name selects the package with `-t <slug>`. For example:
 
   ```sh
-  omp-profile list --source /path/to/omp-profile-digital-product-studio
-  omp-profile install -t digital-product-studio \\
-    --source /path/to/omp-profile-digital-product-studio \\
-    --profile digital-product-studio
-  omp-profile list --source github:digi4care/omp-profile-installer
+  # The example package bundled in this repository (from a checkout):
+  omp-profile list --source ./omp-profile-example/profile
+  omp-profile install -t omp-profile-example \
+    --source ./omp-profile-example/profile \
+    --profile example
+
+  # A standalone profile repository with topology.yml and agent/ at its
+  # root:
+  omp-profile list --source github:OWNER/REPO
   ```
 
   Legacy catalog sources remain supported when explicitly selected. `update`
@@ -177,23 +182,23 @@ OMP profile named `teddy`:
 # Blocked: the requested shell shortcut 'teddy' collides with the
 # executable /home/digi4care/.local/bin/teddy — the installer stops
 # before any target or profile change and suggests another alias.
-omp-profile install -t digital-product-studio \
-  --profile teddy --alias teddy \
-  --source github:digi4care/omp-profile-installer
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile teddy --alias teddy
 
 # Works: install under the default install ID (the profile name) with no
 # shell shortcut; the install ID 'teddy' matching a PATH executable is
 # allowed because it never becomes a command. Run OMP with
 # `omp --profile teddy`.
-omp-profile install -t digital-product-studio \
-  --profile teddy \
-  --source github:digi4care/omp-profile-installer
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile teddy
 
 # Works too: a distinct alias with no PATH collision; this also creates
 # the 'omp-teddy' shell shortcut for `omp --profile teddy`.
-omp-profile install -t digital-product-studio \
-  --profile teddy --alias omp-teddy \
-  --source github:digi4care/omp-profile-installer
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile teddy --alias omp-teddy
 ```
 
 The install ID is only the installer's registry key — it does not shadow or

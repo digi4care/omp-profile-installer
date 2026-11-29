@@ -147,7 +147,7 @@ fn run_cli_with_skills(
 fn default_legacy_source(temp: &TestDir) -> PathBuf {
     local_topology_source(
         temp,
-        "task:\n  eager: always\n  autoParallel: true\n  maxConcurrency: 4\n  maxRecursionDepth: 2\ntool:\n  web:\n    enabled: true\n    merge: patch\n",
+        "task:\n  eager: always\n  autoParallel: on\n  maxConcurrency: 4\n  maxRecursionDepth: 2\ntool:\n  web:\n    enabled: true\n    merge: patch\n",
         &[
             ("RULES.md", b"# Installer fixture rules\n"),
             (

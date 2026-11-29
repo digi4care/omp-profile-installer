@@ -1,24 +1,35 @@
 # Standalone profile package specification
 
-This document defines the authoring contract for a standalone profile package accepted by `omp-profile`. It is the normative target for new standalone profile repositories. The installer repository, [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer), also includes catalog profiles under `topologies/`. Select a source explicitly when listing or installing.
+This document defines the authoring contract for a standalone profile package accepted by `omp-profile`. It is the normative target for new standalone profile repositories. The installer repository, [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer), bundles no topology catalog; from a checkout, its example package at `omp-profile-example/profile/` is a valid local source. Select a source explicitly when listing or installing.
 
-## Repository root and installer source root
+## Repository layout
 
-A standalone profile repository separates human-facing documentation from the package source passed to the installer:
+A standalone profile repository keeps its package files at the repository
+root — the layout `github:OWNER/REPO` source resolution reads — alongside
+its human-facing documentation:
 
 ```text
 <repository-root>/
 ├── README.md                 # human-facing profile overview
 ├── docs/                     # optional profile-specific design records
-└── profile/                  # installer source root; pass --source ./profile
-    ├── topology.yml
-    ├── CHANGELOG.md
-    └── agent/
+├── topology.yml
+├── CHANGELOG.md
+└── agent/
 ```
 
-The repository root is where the profile's README and design records live. The installer source root is `profile/`, containing `topology.yml`, `CHANGELOG.md`, and `agent/`. Only the source root is supplied to `omp-profile` with `--source`; only its `agent/` directory is installed.
+The repository root is both where the profile's README and design records
+live and the installer source root passed to `omp-profile` with `--source`
+(use `.` from the root, or `github:OWNER/REPO`). Only `agent/` is installed.
 
-`profile/topology.yml` must parse and set `installable: true` for the package to be discoverable. It must declare:
+The authoring kit in the installer repository keeps its demo package under
+`omp-profile-example/profile/` purely as a fixture convenience, so one
+checkout can hold both the kit documentation and a complete example package.
+When creating a standalone repository, copy the *contents* of that
+`profile/` directory to the new repository's root; do not carry the nested
+`profile/` level over.
+
+`topology.yml` at the repository root must parse and set `installable: true`
+for the package to be discoverable. It must declare:
 
 - `name`: the lowercase kebab-case package slug used with `-t`; it is not required to match the repository directory name.
 - `version`: the package's current semantic version.
@@ -35,7 +46,7 @@ through periodic topic searches; they are repository metadata, not tags in
 
 ## Installed payload and file handling
 
-The source-root `agent/` directory is the only package content copied by the installer. Its nested files and directories are copied recursively. Keep the repository-root README and design records outside `agent/`; keep the package's single `CHANGELOG.md` in `profile/`, beside `topology.yml` and outside `agent/`.
+The repository-root `agent/` directory is the only package content copied by the installer. Its nested files and directories are copied recursively. Keep the repository-root README and design records outside `agent/`; keep the package's single `CHANGELOG.md` beside `topology.yml` at the repository root and outside `agent/`.
 
 `agent/config.yml` is not copied verbatim. The installer handles it according to the selected config mode:
 
@@ -45,11 +56,11 @@ The source-root `agent/` directory is the only package content copied by the ins
 
 The installer rejects symlinks and unsafe relative paths anywhere under `agent/`. Use ordinary files and directories with safe relative paths in the payload.
 
-Profile-specific design and decision documents belong in the profile repository's root `docs/`. They are tracked source documentation, not installer payload: only `profile/agent/` is installed. Do not treat local-only archives as the profile documentation source.
+Profile-specific design and decision documents belong in the profile repository's root `docs/`. They are tracked source documentation, not installer payload: only `agent/` is installed. Do not treat local-only archives as the profile documentation source.
 
 ## Versioning
 
-Each package is independently versioned with SemVer in `profile/topology.yml`. Bump the package version for every change to its payload or metadata, including shipped documentation. Keep exactly one `profile/CHANGELOG.md` beside `profile/topology.yml`, with a dated entry for each version describing the actual changes. Versions are independent of `omp-profile` CLI releases.
+Each package is independently versioned with SemVer in the repository-root `topology.yml`. Bump the package version for every change to its payload or metadata, including shipped documentation. Keep exactly one `CHANGELOG.md` beside `topology.yml`, with a dated entry for each version describing the actual changes. Versions are independent of `omp-profile` CLI releases.
 
 Use major for breaking changes to the package's user-facing contract, minor for additive backward-compatible behavior, and patch for fixes or clarifications that leave that contract intact. The CLI's `--version` option is an exact assertion against the selected source manifest; it does not resolve tags. The CLI refuses updates to an older package version.
 
@@ -57,12 +68,12 @@ After publishing a higher package version to the recorded source, `status --inst
 
 ## Validation and source selection
 
-Always select the standalone package source explicitly when listing or previewing installation. Run these commands from the profile repository root; `profile/` is the installer source root:
+Always select the standalone package source explicitly when listing or previewing installation. Run these commands from the profile repository root, whose root is the installer source root:
 
 ```sh
 PROFILE_SLUG=your-profile-slug
-omp-profile list --source ./profile
-omp-profile install -t "$PROFILE_SLUG" --source ./profile \
+omp-profile list --source .
+omp-profile install -t "$PROFILE_SLUG" --source . \
   --dry-run --agent-dir "$(mktemp -d)/agent"
 ```
 
