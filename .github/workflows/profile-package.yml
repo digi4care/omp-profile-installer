@@ -44,7 +44,7 @@ jobs:
           set -eu
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
             list --source "$GITHUB_WORKSPACE" --json > "$RUNNER_TEMP/profile-list.json"
-          ruby -ryaml -rdate -rjson -e '
+          ruby -ryaml -rdate -rjson -rbigdecimal -e '
             # Mirror src/value.rs::display_metadata so the strings compared
             # here match what the installer CLI renders into the manifest:
             # missing/null/map => "", booleans as Python True/False,
@@ -56,9 +56,16 @@ jobs:
               when Array then value.map { |item| render(item) }.join(", ")
               when true, false then value ? "True" : "False"
               when Integer then value.to_s
-              when Float then value.fract.zero? ? format("%.1f", value) : value.to_s
+              # Rust f64::to_string never uses scientific notation; Ruby
+              # Float#to_s does for small/large magnitudes (e.g. 0.00001
+              # becomes "1.0e-05"), so expand it to plain decimal.
+              when Float then value.fract.zero? ? format("%.1f", value) : plain_float(value)
               else value.to_s
               end
+            end
+            def plain_float(value)
+              s = value.to_s
+              s.match?(/e/i) ? BigDecimal(s).to_s("F") : s
             end
             manifest = YAML.safe_load(File.read("topology.yml"), permitted_classes: [Date, Time])
             abort "topology.yml must be a mapping" unless manifest.is_a?(Hash)

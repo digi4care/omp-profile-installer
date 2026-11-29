@@ -48,9 +48,14 @@ through periodic topic searches; they are repository metadata, not tags in
 
 The repository-root `agent/` directory is the only package content copied by the installer. Its nested files and directories are copied recursively. Keep the repository-root README and design records outside `agent/`; keep the package's single `CHANGELOG.md` beside `topology.yml` at the repository root and outside `agent/`.
 
-`agent/config.yml` is not copied verbatim. The installer handles it according to the selected config mode:
+`agent/config.yml` is not copied verbatim. The installer handles it according to the selected config mode. In default candidate mode, the behavior depends on whether the command is an initial install or an update, and on the state of the active config:
 
-- In default candidate mode, an existing active config is preserved byte-for-byte and the package config is published as `config.yml.new`; if no active config exists, the package config becomes `config.yml`.
+- **Initial install (no active config):** the package config becomes the active `config.yml`.
+- **Update, installer-created and unedited config:** the active config is refreshed in place from the new package config.
+- **Update, pre-existing or user-edited config:** the active config is preserved byte-for-byte and the package config is published as `config.yml.new` for manual reconciliation.
+- **Update, config deleted by the user:** the config stays absent; the installer does not recreate it.
+
+The explicit modes override this:
 - `--config-merge` requests a structural merge into the profile config.
 - `--config-replace` requests full replacement and can overwrite unrelated profile settings; the installer backs up the existing config first.
 

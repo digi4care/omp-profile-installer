@@ -397,8 +397,11 @@ fn config_mode_from_flags(
 }
 
 /// The stable state anchor for registry and manifest paths: the installer
-/// checkout when available, otherwise the executable's parent directory
-/// (an installed binary has no checkout).
+/// checkout when the compile-time manifest root is still usable, otherwise
+/// the executable's parent directory (an installed binary has no checkout).
+/// Ancestor directories of the executable are never scanned for a
+/// `Cargo.toml`: a match there would be an unrelated project, not the
+/// installer checkout.
 pub(crate) fn state_anchor() -> Result<PathBuf, CliError> {
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     if manifest_root.join("Cargo.toml").is_file() {
@@ -407,10 +410,10 @@ pub(crate) fn state_anchor() -> Result<PathBuf, CliError> {
 
     let exe = std::env::current_exe()
         .map_err(|err| crate::error::io_err(Path::new("current executable"), err))?;
-    if let Some(root) = exe.ancestors().find(|candidate| candidate.join("Cargo.toml").is_file()) {
-        return Ok(root.to_path_buf());
-    }
+    state_anchor_from_executable(&exe)
+}
 
+fn state_anchor_from_executable(exe: &Path) -> Result<PathBuf, CliError> {
     let parent = exe.parent().ok_or_else(|| {
         CliError::Usage(
             "could not determine the executable directory for installer state; \
@@ -2009,5 +2012,24 @@ mod tests {
                 "recreated manifest must keep its install ID marked partial"
             );
         });
+    }
+    #[test]
+    fn installed_binary_uses_its_parent_inside_unrelated_cargo_project() {
+        let temp = TestDir::new();
+        let project = temp.0.join("unrelated");
+        let executable_dir = project.join(".cargo/bin");
+        std::fs::create_dir_all(&executable_dir)
+            .expect("failed to create isolated executable directory");
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"unrelated\"\n",
+        )
+        .expect("failed to create unrelated Cargo manifest");
+
+        let executable = executable_dir.join("omp-profile");
+        assert_eq!(
+            state_anchor_from_executable(&executable).expect("failed to resolve state anchor"),
+            executable_dir
+        );
     }
 }

@@ -21,7 +21,7 @@ and signature-verified self-update — with no server to run and no sudo require
 <br><br>
 
 ![Rust](https://img.shields.io/badge/Rust-1.100.0-CE422B?style=flat-square&logo=rust&logoColor=white)
-![crate](https://img.shields.io/badge/crate-0.2.0-orange?style=flat-square)
+![omp-profile CLI](https://img.shields.io/badge/omp--profile_CLI-0.3.0-orange?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-Linux_x86_64_%7C_macOS-2C5F2E?style=flat-square)
 
@@ -106,8 +106,8 @@ There is no unsigned fallback.
 ### 🧩 Config modes that preserve yours
 Candidate mode (default) creates an absent active config from the topology.
 With a pre-existing or user-edited active config it publishes `config.yml.new`
-without rewriting the active file; an installer-created, unedited config can
-refresh in place. `--config-merge` (profile or topology precedence) and
+without rewriting the active file; an installer-created, unedited config
+refreshes in place on update, and a config the user deleted stays absent. `--config-merge` (profile or topology precedence) and
 `--config-replace` (backup + restore on remove) are explicit.
 
 </td>
@@ -602,7 +602,7 @@ Defaults below are what the code actually applies when the option is absent.
 | `--install-id` | `install`, `remove`, `status`, `update` | Stable registry ID selecting the install | profile name, else lowercased agent-dir basename; `update` requires it |
 | `--alias` | `install` | OMP shell shortcut created after a successful install by delegating to `omp --profile <profile> --alias <alias>`; requires `--profile`, incompatible with `--agent-dir`, preflight-checked against `PATH` executables | no shell shortcut |
 | `--skills-dir` | `install`, `remove` | Explicit root that receives the overlay's `skills/*` | skills install under the agent directory |
-| `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge into the active `config.yml`; `profile` (default) or `topology` wins | candidate mode: create an absent active config; otherwise preserve a pre-existing/user-edited active config and publish `config.yml.new` |
+| `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge into the active `config.yml`; `profile` (default) or `topology` wins | candidate mode: on install, create an absent active config; on update, refresh an installer-created, unedited config in place, keep a user-deleted config absent, and preserve a pre-existing/user-edited active config while publishing `config.yml.new` |
 | `--config-replace` | `install`, `update` | Replace the active config; the pre-replacement config is restored on `remove` | candidate mode |
 | `--dry-run` | `install`, `remove`, `update`, `self-update` | Print the plan without topology, registry, or persistent source-cache writes; named-profile resolution may invoke OMP and create missing profile directories | off |
 | `--json` | all commands except `completions` | Exactly one JSON document on stdout instead of human lines | human mode |
