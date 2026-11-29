@@ -1,0 +1,36 @@
+# Keep the stable required `topology` status check while validating the
+# standalone example package that replaces the removed bundled catalog.
+name: Topology
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  topology:
+    name: topology
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Verify bundled example package
+        run: |
+          set -eu
+          package_root=omp-profile-example/profile
+          for file in README.md topology.yml CHANGELOG.md; do
+            test -f "$package_root/$file"
+          done
+          test -d "$package_root/agent"
+          cargo run --locked --bin omp-profile -- \
+            list --source "$package_root" --json \
+            | jq -e '.topologies | length == 1 and .[0].name == "omp-profile-example" and .[0].version == "1.0.0"' >/dev/null
+          target="$(mktemp -d)/agent"
+          cargo run --locked --bin omp-profile -- \
+            install -t omp-profile-example --source "$package_root" --dry-run \
+            --agent-dir "$target"
