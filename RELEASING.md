@@ -32,11 +32,27 @@ glibc-specific build.
 All macOS builds run on native runners (`macos-13` was retired in
 December 2025; `macos-15-intel` is available through August 2027).
 
-Every release asset is named `omp-profile-${VERSION}-${TARGET}.tar.gz`
-(for example `omp-profile-0.2.0-x86_64-unknown-linux-musl.tar.gz`) and
-contains a single `omp-profile` binary. `SHA256SUMS` lists these exact
-archive filenames. The release tag is `v${VERSION}` (for example `v0.2.0`),
-and `Cargo.toml`'s `version` must match the tag or the workflow fails.
+Each release publishes **two archives per target**:
+
+- The primary archive `omp-profile-${VERSION}-${TARGET}.tar.gz` (for
+  example `omp-profile-0.2.0-x86_64-unknown-linux-musl.tar.gz`), containing
+  a single `omp-profile` binary.
+- A compatibility archive `omp-topology-${VERSION}-${TARGET}.tar.gz`,
+  containing the same executable bytes under the member name
+  `omp-topology`.
+
+Both name sets are published because clients released under the old
+`omp-topology` name request the old-named archive and extract the
+`omp-topology` member; they keep working against future releases as long
+as the compatibility archive exists. Current installers and self-updaters
+prefer the `omp-profile` name and fall back to the legacy `omp-topology`
+name for older releases that only ship it.
+
+`SHA256SUMS` lists the exact archive filenames of both name sets, and the
+whole manifest is signed once with `SHA256SUMS.sig` — both artifact names
+are covered by the same signature. The release tag is `v${VERSION}` (for
+example `v0.2.0`), and `Cargo.toml`'s `version` must match the tag or the
+workflow fails.
 
 ## One-time setup: provision the release key
 
@@ -103,10 +119,13 @@ curl -fsSL https://raw.githubusercontent.com/digi4care/omp-profile-installer/mai
 ```
 
 The installer selects the asset for the current platform (Linux x86_64,
-macOS Intel, macOS Apple Silicon), downloads `SHA256SUMS` and
-`SHA256SUMS.sig` from the same release, verifies the RSA/SHA-256 signature
-with the embedded public key, verifies the asset's checksum entry, and only
-then replaces the installed binary. Any verification failure leaves the
+macOS Intel, macOS Apple Silicon), preferring the `omp-profile`-named
+archive and falling back to the legacy `omp-topology` name for releases
+that predate the rename. It downloads `SHA256SUMS` and `SHA256SUMS.sig`
+from the same release, verifies the RSA/SHA-256 signature with the
+embedded public key, verifies the checksum entry of the asset it selected
+— whichever of the two names it was selected under — and only then
+replaces the installed binary. Any verification failure leaves the
 previous installation untouched. Re-running it is safe and updates in place.
 
 ### Installer requirements
@@ -130,3 +149,7 @@ sha256sum -c <(grep omp-profile-0.2.0-x86_64-unknown-linux-musl.tar.gz SHA256SUM
 #    `<(...)` process substitution is not POSIX):
 shasum -a 256 -c <(grep omp-profile-0.2.0-aarch64-apple-darwin.tar.gz SHA256SUMS)
 ```
+
+`SHA256SUMS` contains an entry for every archive from both name sets, so
+the same `grep`-based check works for the legacy
+`omp-topology-0.2.0-<target>.tar.gz` archives as well.

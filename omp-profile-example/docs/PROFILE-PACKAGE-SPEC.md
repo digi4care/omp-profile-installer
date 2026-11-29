@@ -82,7 +82,15 @@ omp-profile install -t "$PROFILE_SLUG" --source . \
   --dry-run --agent-dir "$(mktemp -d)/agent"
 ```
 
-Confirm that `list` shows the expected name, version, and description. Inspect the dry-run plan and its file set before installing. The `/agent` basename in the example ensures the default install ID derived from the agent directory meets the installer's lowercase identifier rules. Use the repository's documented validation workflow for any additional package checks.
+The install command above is a validation preview only: `--dry-run` changes
+nothing, and its `--agent-dir` points at a throwaway temporary directory that
+is discarded afterwards. It is not an installation command; do not turn it
+into one by removing `--dry-run`, since a real install must target a
+persistent profile rather than a temporary directory. Confirm that `list`
+shows the expected name, version, and description, and inspect the dry-run
+plan and its file set before installing. The `/agent` basename in the example
+ensures the default install ID derived from the agent directory meets the
+installer's lowercase identifier rules. Use the repository's documented validation workflow for any additional package checks.
 Profile repositories are not Rust crates. Their push validation should check the package contract with the installer CLI; Rust tests, Clippy, and formatting gates apply to changes in the installer repository, not profile payloads.
 
 Legacy catalog packages at `topologies/<directory>/topology.yml` in an explicitly selected source remain supported for compatibility. They are not the standalone authoring target; new and maintained standalone profiles should use the source-root layout specified here.

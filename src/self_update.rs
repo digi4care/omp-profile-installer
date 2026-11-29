@@ -5,7 +5,13 @@
 //! `digi4care/omp-profile-installer` publishes per-target tarballs named
 //! `omp-profile-${VERSION}-${TARGET}.tar.gz`, a `SHA256SUMS` manifest
 //! listing those exact archive names, and a detached RSA/SHA-256 signature
-//! `SHA256SUMS.sig` over that manifest. The public half of the release key
+//! `SHA256SUMS.sig` over that manifest. Releases up to v0.3.0 predate the
+//! rename and published only the legacy `omp-topology-...` asset names
+//! with an `omp-topology` member; current releases publish both names, so
+//! old clients can self-update and this client falls back to the legacy
+//! name for pinned pre-rename releases. Either way the archive is verified
+//! against the signed manifest entry for the exact name downloaded. The
+//! public half of the release key
 //! is committed at `keys/omp-topology-release-public.pem` and embedded in
 //! the binary at compile time; the private key exists only in the GitHub
 //! Actions secret. There is no unsigned fallback.
@@ -134,7 +140,8 @@ pub fn run(
 
     if dry_run {
         lines.push(format!(
-            "dry-run: would download and verify {asset}, then replace {exe}",
+            "dry-run: would download and verify {asset} (or the legacy \
+             omp-topology name for pre-rename releases), then replace {exe}",
             asset = asset_name(&version, target),
             exe = current_exe_display()?,
         ));
@@ -148,8 +155,8 @@ pub fn run(
     let base = download_base(&version);
     let sums_path = work.path.join("SHA256SUMS");
     let sig_path = work.path.join("SHA256SUMS.sig");
-    let asset = asset_name(&version, target);
-    let archive_path = work.path.join(&asset);
+    let mut asset = asset_name(&version, target);
+    let mut archive_path = work.path.join(&asset);
     download(
         &format!("{base}/SHA256SUMS"),
         &sums_path,
@@ -160,11 +167,32 @@ pub fn run(
         &sig_path,
         SMALL_DOWNLOAD_MAX_BYTES,
     )?;
-    download(
-        &format!("{base}/{asset}"),
-        &archive_path,
-        ARCHIVE_DOWNLOAD_MAX_BYTES,
-    )?;
+    // Prefer the current asset name; releases up to v0.3.0 published only
+    // the legacy `omp-topology` name. Fall back to it so pinned pre-rename
+    // releases stay installable — the signed manifest entry for the exact
+    // name downloaded is still what gates the update.
+    if let Err(primary_err) =
+        download(&format!("{base}/{asset}"), &archive_path, ARCHIVE_DOWNLOAD_MAX_BYTES)
+    {
+        let legacy_asset = legacy_asset_name(&version, target);
+        let legacy_path = work.path.join(&legacy_asset);
+        match download(
+            &format!("{base}/{legacy_asset}"),
+            &legacy_path,
+            ARCHIVE_DOWNLOAD_MAX_BYTES,
+        ) {
+            Ok(()) => {
+                lines.push(format!(
+                    "{asset} unavailable; using legacy asset name {legacy_asset} (release predates the omp-profile rename)"
+                ));
+                asset = legacy_asset;
+                archive_path = legacy_path;
+            }
+            // Both names failed: report the primary error, which names
+            // the asset a current release would have published.
+            Err(_) => return Err(primary_err),
+        }
+    }
     lines.push(format!(
         "downloaded {asset} and its signed checksum manifest"
     ));
@@ -216,13 +244,26 @@ pub fn run(
         ],
         "extract the release archive",
     )?;
+    // Current archives contain `omp-profile`; pre-rename releases contain
+    // `omp-topology`. Accept either, but never anything else.
     let candidate = extract_dir.join("omp-profile");
-    if !candidate.is_file() {
-        return Err(CliError::Usage(format!(
-            "release archive {asset} does not contain the expected \
-             'omp-profile' binary; refusing to update"
-        )));
-    }
+    let candidate = if candidate.is_file() {
+        candidate
+    } else {
+        let legacy_candidate = extract_dir.join("omp-topology");
+        if !legacy_candidate.is_file() {
+            return Err(CliError::Usage(format!(
+                "release archive {asset} contains neither the expected \
+                 'omp-profile' binary nor the legacy 'omp-topology' one; \
+                 refusing to update"
+            )));
+        }
+        lines.push(
+            "archive contains the legacy 'omp-topology' binary name (release predates the omp-profile rename)"
+                .to_string(),
+        );
+        legacy_candidate
+    };
     make_executable(&candidate)?;
     let reported = candidate_version(&candidate)?;
     if reported != version {
@@ -355,6 +396,15 @@ fn download_base(version: &str) -> String {
 /// Exact release asset name for a validated version and known target.
 fn asset_name(version: &str, target: &str) -> String {
     format!("omp-profile-{version}-{target}.tar.gz")
+}
+
+/// Legacy asset name used by releases up to v0.3.0, before the
+/// `omp-topology` → `omp-profile` rename. Tried as a fallback when the
+/// primary name is absent, so pinned pre-rename releases stay
+/// installable; current releases publish both names (the legacy one
+/// keeps already-released `omp-topology` clients able to self-update).
+fn legacy_asset_name(version: &str, target: &str) -> String {
+    format!("omp-topology-{version}-{target}.tar.gz")
 }
 
 /// Download `url` to `dest` with curl, HTTPS only. The URL is constructed

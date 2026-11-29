@@ -45,6 +45,12 @@ omp-profile install -t "$PROFILE_SLUG" --source . \
   --dry-run --agent-dir "$(mktemp -d)/agent"
 ```
 
+The install command above is a validation preview only: `--dry-run` changes
+nothing, and its `--agent-dir` points at a throwaway temporary directory that
+is discarded afterwards. It is not an installation command; do not turn it
+into one by removing `--dry-run`, since a real install must target a
+persistent profile rather than a temporary directory.
+
 To validate the kit's own demo package instead, run the same commands from
 `omp-profile-example/` with `--source ./profile` (or from the installer
 checkout root with `--source ./omp-profile-example/profile`); that nested

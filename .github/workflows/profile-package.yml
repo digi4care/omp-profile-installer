@@ -58,8 +58,9 @@ jobs:
               when Integer then value.to_s
               # Rust f64::to_string never uses scientific notation; Ruby
               # Float#to_s does for small/large magnitudes (e.g. 0.00001
-              # becomes "1.0e-05"), so expand it to plain decimal.
-              when Float then value.fract.zero? ? format("%.1f", value) : plain_float(value)
+              # becomes "1.0e-05"), so expand it to plain decimal. Ruby
+              # has no Float#fract; an integral float equals its truncate.
+              when Float then value == value.truncate ? format("%.1f", value) : plain_float(value)
               else value.to_s
               end
             end

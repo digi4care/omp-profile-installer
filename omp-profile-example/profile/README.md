@@ -16,9 +16,9 @@ The rules tell an agent to follow repository instructions, stay within the user'
 - `agent/RULES.md` contains the example behavior installed into the target profile.
 - `CHANGELOG.md` sits beside `topology.yml` in this directory and holds the package history; it is already part of the complete package, so no separate changelog copy or assembly step is required.
 
-## Preview installation
+## Preview installation (validation only)
 
-From the installer repository root, list and preview the package before installing:
+From the installer repository root, list the package and run a dry run to validate it before installing:
 
 ```sh
 omp-profile list --source ./omp-profile-example/profile
@@ -27,7 +27,20 @@ omp-profile install -t omp-profile-example \
   --dry-run --agent-dir "$(mktemp -d)/agent"
 ```
 
-Review the dry-run file set before removing `--dry-run`.
+This command is a validation check only: it changes nothing, and its `--agent-dir` points at a throwaway temporary directory that is discarded afterwards. Review the reported file set to confirm the package resolves and plans correctly; do not treat this command as an installation.
+
+## Install the profile
+
+To install for real, target a persistent OMP profile instead of a temporary directory. A named profile keeps the example isolated from your other profiles:
+
+```sh
+omp-profile install -t omp-profile-example \
+  --source ./omp-profile-example/profile \
+  --profile example
+omp --profile example
+```
+
+Omit `--profile example` to install into your currently active profile instead (the directory reported by `omp config path`).
 
 ## Adapting this package
 
