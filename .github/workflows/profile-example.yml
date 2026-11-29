@@ -1,0 +1,23 @@
+# Validates the nested example profile package by reusing the reusable
+# profile-package workflow, so pull requests touching only
+# omp-profile-example/profile/ are still gated. Keep this in sync with the
+# paths filter in rust-gates.yml, which skips non-Rust changes.
+name: Example profile package validation
+
+on:
+  pull_request:
+    paths:
+      - omp-profile-example/profile/**
+      - .github/workflows/profile-package.yml
+      - .github/workflows/profile-example.yml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/profile-package.yml
+    with:
+      package-root: omp-profile-example/profile

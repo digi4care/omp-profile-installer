@@ -2,6 +2,14 @@ name: Profile package validation
 
 on:
   workflow_call:
+    inputs:
+      package-root:
+        description: >-
+          Path to the profile package inside the calling repository.
+          Defaults to the repository root for standalone profile repos.
+        type: string
+        required: false
+        default: "."
 
 permissions:
   contents: read
@@ -10,6 +18,10 @@ jobs:
   validate:
     name: profile-package
     runs-on: ubuntu-latest
+    env:
+      # Absolute path to the package being validated. _installer is always
+      # checked out at the workspace root, independent of this root.
+      PACKAGE_DIR: ${{ github.workspace }}/${{ inputs.package-root }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,13 +41,13 @@ jobs:
         run: |
           set -eu
           for file in README.md topology.yml CHANGELOG.md; do
-            if [ ! -f "$file" ]; then
-              echo "missing required package file at profile repository root: $file" >&2
+            if [ ! -f "$PACKAGE_DIR/$file" ]; then
+              echo "missing required package file at package root: $file" >&2
               exit 1
             fi
           done
-          if [ ! -d agent ]; then
-            echo "missing required package directory at profile repository root: agent/" >&2
+          if [ ! -d "$PACKAGE_DIR/agent" ]; then
+            echo "missing required package directory at package root: agent/" >&2
             exit 1
           fi
 
@@ -43,7 +55,7 @@ jobs:
         run: |
           set -eu
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
-            list --source "$GITHUB_WORKSPACE" --json > "$RUNNER_TEMP/profile-list.json"
+            list --source "$PACKAGE_DIR" --json > "$RUNNER_TEMP/profile-list.json"
           ruby -ryaml -rdate -rjson -rbigdecimal -e '
             # Mirror src/value.rs::display_metadata so the strings compared
             # here match what the installer CLI renders into the manifest:
@@ -68,7 +80,7 @@ jobs:
               s = value.to_s
               s.match?(/e/i) ? BigDecimal(s).to_s("F") : s
             end
-            manifest = YAML.safe_load(File.read("topology.yml"), permitted_classes: [Date, Time])
+            manifest = YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml")), permitted_classes: [Date, Time])
             abort "topology.yml must be a mapping" unless manifest.is_a?(Hash)
             expected = %w[name version description].to_h { |key| [key, render(manifest[key])] }
             entries = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/profile-list.json")).fetch("topologies", [])
@@ -81,7 +93,7 @@ jobs:
       - name: Dry-run profile installation
         run: |
           set -eu
-          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read("topology.yml")).fetch("name")')"
+          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml"))).fetch("name")')"
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
-            install -t "$slug" --source "$GITHUB_WORKSPACE" --dry-run \
+            install -t "$slug" --source "$PACKAGE_DIR" --dry-run \
             --agent-dir "$RUNNER_TEMP/agent"
