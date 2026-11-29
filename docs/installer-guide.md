@@ -47,8 +47,11 @@ explicitly to choose a different name.
 | `update --install-id <name>` | Re-applies an *existing* install's recorded install against the current source pin; a no-op when already current. Never creates an install. |
 | `remove --install-id <name>` | Restores prior config values and deletes what the topology added under that install ID. Files you edited since install are preserved and reported. |
 
-Every command accepts `--json` (exactly one JSON document on stdout) and
-failures print `error: <message>` on stderr with exit code 1.
+Every command except `completions` accepts `--json` (exactly one JSON
+document on stdout). Runtime failures print `error: <message>` on stderr and
+exit 1; usage errors — unknown flags, missing required arguments, or
+conflicting flags — are reported by the argument parser on stderr with exit
+code 2.
 
 > **Coming from v0.2?** The registry selector used to be `--alias`; it is
 > now `--install-id`, and `--alias` means an OMP shell shortcut instead. See
@@ -92,6 +95,8 @@ omp-profile install -t omp-profile-example \
 - `update` and `remove` never create or delete shell shortcuts. Shortcuts
   belong to the OMP profile, not to an install's lifecycle; removing an
   install leaves any shortcut it once created in place.
+
+## Source, ref, and version selection
 
 - `--source` selects the topology source: `github:OWNER/REPO`, an HTTPS
   GitHub URL, or a local path. It is required for `list` and `install`; this

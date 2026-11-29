@@ -1,7 +1,8 @@
 # Profile README template
 
 For the normative package contract, see
-[`PROFILE-PACKAGE-SPEC.md`](PROFILE-PACKAGE-SPEC.md).
+[PROFILE-PACKAGE-SPEC.md](https://github.com/digi4care/omp-profile-installer/blob/main/omp-profile-example/docs/PROFILE-PACKAGE-SPEC.md)
+in the installer repository.
 
 Copy this template to the profile repository root as `README.md`, replacing
 every `<...>` placeholder. Keep profile-specific design records in the
@@ -10,8 +11,8 @@ repository-root `docs/`. The package files — `topology.yml`,
 installer source root; pass `--source .` from the root or
 `github:OWNER/REPO`. In the installer repository, the authoring kit's demo
 manifest exists only at
-[`omp-profile-example/profile/topology.yml`](../profile/topology.yml), a
-fixture convenience one level down; a standalone repository puts the package
+[`omp-profile-example/profile/topology.yml`](https://github.com/digi4care/omp-profile-installer/blob/main/omp-profile-example/profile/topology.yml),
+a fixture convenience one level down; a standalone repository puts the package
 at its root. Link readers to the
 [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer)
 repository for the `omp-profile` CLI and its installation instructions.
@@ -105,7 +106,7 @@ misuse; an empty "Limits" section on a non-trivial topology is a smell.>
 
 | File | Contents |
 |---|---|
-| [`topology.yml`](topology.yml) | Manifest: `name`, `version`, `description`, optional `profile` |
+| [`topology.yml`](topology.yml) | Manifest: `name`, `version`, `description`, `installable: true` |
 | [`CHANGELOG.md`](CHANGELOG.md) | Package version history; one dated entry per `version` bump |
 | `agent/RULES.md` | Top-level orchestration policy |
 | `agent/config.yml` | Task and model-role overlay |

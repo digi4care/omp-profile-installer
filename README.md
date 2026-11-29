@@ -170,9 +170,9 @@ checkout in use by a running command is never pruned.
 <td width="33%" valign="top">
 
 ### 🤖 Machine-readable output
-`--json` on every command emits exactly one JSON document on
-stdout. Errors go to stderr as `error: <message>` with exit code
-1; clap usage errors exit 2.
+`--json` on every command except `completions` emits exactly one JSON
+document on stdout. Runtime failures go to stderr as `error: <message>`
+with exit code 1; clap usage errors exit 2.
 
 </td>
 <td width="33%" valign="top">
@@ -317,6 +317,9 @@ fpath=(~/.zfunc $fpath)
 autoload -Uz compinit
 compinit
 ```
+
+### Selecting a source
+
 Every `list` and `install` command requires an explicit `--source`; this
 repository bundles no topology catalog and the CLI picks no source
 implicitly. Prefix commands with `cargo run --` when using the CLI from a
@@ -389,9 +392,12 @@ The day-to-day lifecycle is `list → install → status → update → remove`:
    preserved and listed, and the removal stays retryable until everything is
    resolved. Neither `update` nor `remove` creates or deletes shell shortcuts.
 
-Every command accepts `--json`, which emits exactly one JSON document on stdout;
-in human mode the captured command lines are printed unchanged. Failures print
-`error: <message>` on stderr and exit 1.
+Every command except `completions` accepts `--json`, which emits exactly one
+JSON document on stdout;
+in human mode the captured command lines are printed unchanged. Runtime
+failures print
+`error: <message>` on stderr and exit 1; usage errors (unknown or conflicting
+flags, missing required arguments) exit 2.
 
 ---
 
@@ -571,7 +577,7 @@ declared manifest name with `-t <slug>`, and identify its source with
 valid local source from a checkout; no marketplace integration is implied.
 
 A topology payload is a package root containing a `topology.yml` manifest
-(`name`, `version`, `description`, `installable: true`, optional `profile`)
+(`name`, `version`, `description`, `installable: true`)
 plus an `agent/` overlay; legacy packages may instead live at
 `topologies/<name>/`. The selected config mode handles `agent/config.yml`
 separately. Candidate may publish raw bytes as `config.yml.new`; replacement
@@ -599,7 +605,7 @@ Defaults below are what the code actually applies when the option is absent.
 | `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge into the active `config.yml`; `profile` (default) or `topology` wins | candidate mode: create an absent active config; otherwise preserve a pre-existing/user-edited active config and publish `config.yml.new` |
 | `--config-replace` | `install`, `update` | Replace the active config; the pre-replacement config is restored on `remove` | candidate mode |
 | `--dry-run` | `install`, `remove`, `update`, `self-update` | Print the plan without topology, registry, or persistent source-cache writes; named-profile resolution may invoke OMP and create missing profile directories | off |
-| `--json` | all commands | Exactly one JSON document on stdout instead of human lines | human mode |
+| `--json` | all commands except `completions` | Exactly one JSON document on stdout instead of human lines | human mode |
 | `--version` | `install`, `update`, `self-update` | On `install`/`update`: an exact SemVer assertion against the selected source's `topology.yml` `version` — the command fails on mismatch; it is not a tag resolver. On `self-update`: the CLI release to install | no assertion; `self-update` uses the latest published release |
 | `OMP_PROFILE`, `PI_PROFILE` | target resolution | Active profile name for the ambient target | `default` |
 | `XDG_STATE_HOME` | state location | Root for the registry, manifests, snapshots, and source cache | `~/.local/state/omp-topology` |

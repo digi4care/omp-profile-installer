@@ -35,7 +35,7 @@ for the package to be discoverable. It must declare:
 - `version`: the package's current semantic version.
 - `description`: a concise human-readable package description.
 
-`profile` is optional in the manifest and should be set only when the package needs a non-default profile suggestion. Keep the human-facing README at repository-root `README.md` and optional design records in repository-root `docs/`; neither is part of the installed payload. Keep exactly one `CHANGELOG.md` in the source root beside `topology.yml`. The example package source is `omp-profile-example/profile/`, with its sole example manifest at `omp-profile-example/profile/topology.yml`.
+Keep the human-facing README at repository-root `README.md` and optional design records in repository-root `docs/`; neither is part of the installed payload. Keep exactly one `CHANGELOG.md` in the source root beside `topology.yml`. The example package source is `omp-profile-example/profile/`, with its sole example manifest at `omp-profile-example/profile/topology.yml`.
 
 The repository-root README must explain the profile's purpose, intended users and tasks, installed behavior and additional instructions, prerequisites, limitations, and non-goals. State clearly which files or rules the profile adds and avoid claiming capabilities that are not included in its payload.
 

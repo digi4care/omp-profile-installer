@@ -28,18 +28,14 @@ jobs:
       - name: Verify required package files
         run: |
           set -eu
-          if [ ! -f README.md ]; then
-            echo "missing required package file at profile repository root: README.md" >&2
-            exit 1
-          fi
-          for file in profile/topology.yml profile/CHANGELOG.md; do
+          for file in README.md topology.yml CHANGELOG.md; do
             if [ ! -f "$file" ]; then
-              echo "missing required package file: $file" >&2
+              echo "missing required package file at profile repository root: $file" >&2
               exit 1
             fi
           done
-          if [ ! -d profile/agent ]; then
-            echo "missing required package directory: profile/agent/" >&2
+          if [ ! -d agent ]; then
+            echo "missing required package directory at profile repository root: agent/" >&2
             exit 1
           fi
 
@@ -47,10 +43,10 @@ jobs:
         run: |
           set -eu
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
-            list --source "$GITHUB_WORKSPACE/profile" --json > "$RUNNER_TEMP/profile-list.json"
+            list --source "$GITHUB_WORKSPACE" --json > "$RUNNER_TEMP/profile-list.json"
           ruby -ryaml -rjson -e '
-            manifest = YAML.safe_load(File.read("profile/topology.yml"))
-            abort "profile/topology.yml must be a mapping" unless manifest.is_a?(Hash)
+            manifest = YAML.safe_load(File.read("topology.yml"))
+            abort "topology.yml must be a mapping" unless manifest.is_a?(Hash)
             expected = %w[name version description].to_h { |key| [key, manifest.fetch(key, "").to_s] }
             entries = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/profile-list.json")).fetch("topologies", [])
             abort "expected exactly one listed profile, got #{entries.length}" unless entries.length == 1
@@ -62,7 +58,7 @@ jobs:
       - name: Dry-run profile installation
         run: |
           set -eu
-          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read("profile/topology.yml")).fetch("name")')"
+          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read("topology.yml")).fetch("name")')"
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
-            install -t "$slug" --source "$GITHUB_WORKSPACE/profile" --dry-run \
+            install -t "$slug" --source "$GITHUB_WORKSPACE" --dry-run \
             --agent-dir "$RUNNER_TEMP/agent"

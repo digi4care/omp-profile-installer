@@ -16,7 +16,7 @@ Important invariants: installation plans before mutation and rejects collisions;
 - `tests/` — end-to-end CLI, installer contract, and regression suites.
 - The standalone profile repositories are separate Git repositories outside this installer checkout; their package roots are not bundled here.
 - `topologies/<slug>/` — legacy catalog layout supported only when present in an explicitly selected source; this repository has no bundled catalog.
-- `docs/` — project-wide installer guidance and topology README template. Local profile documents are archived outside Git and are neither package source nor publishable content.
+- `docs/` — project-wide installer guidance. The topology README template lives at `omp-profile-example/docs/PROFILE-README-TEMPLATE.md`. Local profile documents are archived outside Git and are neither package source nor publishable content.
 - `.github/workflows/` — Rust gates and release automation.
 
 ## Development Commands
