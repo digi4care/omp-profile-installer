@@ -140,9 +140,9 @@ struct InstallArgs {
     /// directory, or PATH executable.
     #[arg(long = "install-id")]
     install_id: Option<String>,
-    /// OMP shell shortcut to create in the shell configuration
-    /// (requires --target-profile). The shell alias is independent of the
-    /// registry install ID and never influences install selection.
+    /// Name of the OMP-managed executable alias wrapper to create
+    /// (requires --target-profile). It is independent of the registry
+    /// install ID and never influences install selection.
     #[arg(long, requires = "target_profile", conflicts_with = "agent_dir")]
     alias: Option<String>,
     /// Explicit skills root: only skills/* install there
@@ -743,7 +743,7 @@ fn path_executable_collision(_alias: &str) -> Option<PathBuf> {
     None
 }
 
-/// The refusal for a requested shell alias whose name is already an
+/// The refusal for a requested OMP alias wrapper whose name is already an
 /// executable on PATH.
 fn path_collision_error(alias: &str, colliding: &Path) -> CliError {
     CliError::Usage(format!(
@@ -824,14 +824,14 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         target_profile: args.target_profile.as_deref(),
         agent_dir: args.agent_dir.as_deref(),
     };
-    // The requested shell alias must not collide with an executable
+    // The requested OMP alias wrapper must not collide with an executable
     // already on PATH: refuse before source resolution, cache creation,
     // or any state or target mutation. The registry install ID is never
-    // PATH-preflighted; only the executable name the shell alias would
-    // shadow is checked. The single allowed collision is a
-    // same-install-ID, same-target, same-profile upsert reusing its own
-    // shell alias: the executable on PATH is the launcher that install
-    // created, so the reinstall must not refuse itself. --alias requires
+    // PATH-preflighted; only the requested wrapper name is checked.
+    // The single allowed collision is a same-install-ID, same-target,
+    // same-profile upsert reusing its own alias wrapper: the executable
+    // on PATH is the launcher created by install, so the reinstall must
+    // not refuse itself. --alias requires
     // --target-profile, so the candidate install ID is derivable without
     // resolving the target, and a registry miss or profile mismatch
     // refuses without invoking omp at all; only a registered
@@ -1120,14 +1120,14 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             args.profile,
             target.agent_dir.display()
         ));
-        // The shell alias is handed to the real omp only on a real
-        // install; the dry-run plan reports it without invoking omp or
-        // touching any shell configuration.
+        // OMP alias creation is delegated only on a real install. The
+        // dry-run reports that delegation without invoking OMP or
+        // mutating the filesystem.
         if let Some(profile) = args.target_profile.as_deref()
             && let Some(shell_alias) = args.alias.as_deref()
         {
             out.push(format!(
-                "Would create OMP shell alias '{shell_alias}' for profile '{profile}'"
+                "Would ask OMP to create the alias wrapper '{shell_alias}' for profile '{profile}'"
             ));
         }
         return finish("install", args.json, out, 0);
@@ -1217,19 +1217,20 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // Bounded cache cleanup after the registry mutation, per GitHub
     // source involved in the install, retaining every commit still
     // referenced by the post-insert registry. Run this before optional
-    // shell-alias delegation so an OMP alias failure cannot skip cleanup;
+    // OMP alias-wrapper delegation so an OMP alias failure cannot skip cleanup;
     // a prune failure is a warning, never an install failure.
     for source in sources_to_prune {
         prune_install_source(&anchor, &source, &BTreeSet::new(), &mut out);
     }
 
     // The profile package is installed and the registry commit succeeded,
-    // so the shell alias is handed to the real omp — it owns its own
-    // rc-file syntax, which this installer never writes. Only an explicit
-    // --target-profile together with an explicit --alias delegates: the
-    // shell alias is independent of the registry install ID, and installs
-    // without --alias keep their registry-only semantics. Unreachable on
-    // dry runs, which returned before the registry commit above.
+    // so alias creation is handed to the real OMP, which owns its
+    // executable-wrapper behavior. This installer does not write shell
+    // configuration. Only an explicit --target-profile together with an
+    // explicit --alias delegates: the OMP alias wrapper is independent of
+    // the registry install ID, and installs without --alias keep their
+    // registry-only semantics. Unreachable on dry runs, which returned
+    // before the registry commit above.
     if let Some(profile) = args.target_profile.as_deref()
         && let Some(shell_alias) = args.alias.as_deref()
         && let Err(exc) = profiles::create_profile_alias(profile, shell_alias)

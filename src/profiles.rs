@@ -272,9 +272,9 @@ fn omp_config_path(profile: Option<&str>) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Run `omp --profile NAME --alias ALIAS` so the real omp creates the
-/// shell alias inside its own profile, after a profile install has been
-/// registered. No shell is involved: the invocation is a plain argv
+/// Run `omp --profile NAME --alias ALIAS` so OMP creates its executable
+/// alias wrapper for the selected target profile after installation. No
+/// shell is involved: the invocation is a plain argv
 /// array, matching [`omp_config_path`]. stdout/stderr are captured and
 /// never leak into installer output (in particular not into JSON mode);
 /// a spawn failure or non-zero exit is a `CliError` naming the exact
@@ -287,12 +287,12 @@ pub fn create_profile_alias(profile: &str, alias: &str) -> Result<(), CliError> 
         .output()
         .map_err(|err| {
             CliError::Usage(format!(
-                "could not create the shell alias via '{invocation}' ({err})"
+                "could not create the OMP alias wrapper via '{invocation}' ({err})"
             ))
         })?;
     if !output.status.success() {
         return Err(CliError::Usage(format!(
-            "could not create the shell alias via '{invocation}' \
+            "could not create the OMP alias wrapper via '{invocation}' \
              (exited {})",
             output.status
         )));

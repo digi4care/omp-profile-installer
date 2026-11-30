@@ -128,7 +128,7 @@ fn state_root_below(base: &Path, repo_root: &Path) -> Result<PathBuf, CliError> 
     if root == repo || root.starts_with(&repo) {
         return Err(CliError::Usage(format!(
             "refusing to use state directory '{}': it lies inside the \
-             omp-topologies repository; set XDG_STATE_HOME to a private \
+             installer checkout; set XDG_STATE_HOME to a private \
              location outside the repository",
             root.display()
         )));
@@ -140,7 +140,7 @@ fn state_root_below(base: &Path, repo_root: &Path) -> Result<PathBuf, CliError> 
         // the checkout, so refuse instead of migrating.
         return Err(CliError::Usage(format!(
             "refusing to migrate legacy state directory '{}': it lies \
-             inside the omp-topologies repository; set XDG_STATE_HOME to a \
+             inside this installer checkout; set XDG_STATE_HOME to a \
              private location outside the repository",
             legacy.display()
         )));
@@ -387,7 +387,7 @@ fn validate_config_modes(manifest: &Json, path: &Path) -> Result<(), CliError> {
 /// decode as absence. The section must be an array of safe relative
 /// string paths, each one already recorded as a key under `files` —
 /// exactly the shape the installer writes when it adopts a byte-identical
-/// file behind a supported main->topology link. Anything else (a
+/// file behind a supported main->profile link. Anything else (a
 /// non-array section, non-string or unsafe-path entries, or keys with no
 /// matching `files` record) fails closed before any command mutates
 /// state; manifests without the section (written before adoption
@@ -433,7 +433,7 @@ fn validate_preexisting(manifest: &Json, path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Reject malformed recorded main->topology link identities rather than
+/// Reject malformed recorded main->profile link identities rather than
 /// letting them decode as absence; each entry must be a full valid
 /// identity (profile-visible path, target, content hash).
 fn validate_symlinks(manifest: &Json, path: &Path) -> Result<(), CliError> {
@@ -609,7 +609,6 @@ pub fn decode_values(encoded: &Json) -> BTreeMap<Vec<String>, Option<Value>> {
     decoded
 }
 
-/// Manifest `str()`-style fallback for a missing topology version.
 fn to_json(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,

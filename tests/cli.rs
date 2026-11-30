@@ -200,16 +200,16 @@ fn cli_rejects_retired_topology_flags_before_state_or_target_access() {
 }
 
 #[test]
-fn cli_guidance_install_help_documents_shell_alias_profile_requirement() {
+fn cli_guidance_install_help_documents_alias_wrapper_profile_requirement() {
     let output = run_cli(&["install", "--help"]);
     assert!(output.status.success(), "install --help failed: {output:?}");
     let stdout = String::from_utf8(output.stdout).expect("help output was not UTF-8");
     let lower = stdout.to_ascii_lowercase();
     assert!(
         lower.contains("requires --target-profile")
-            && lower.contains("shell alias is independent of the registry install id")
-            && lower.contains("never influences install selection"),
-        "install help did not document the shell-alias requirements and independent install ID:\n{stdout}"
+            && lower.contains("omp-managed executable alias wrapper to create")
+            && lower.contains("independent of the registry install id"),
+        "install help did not document OMP-managed alias-wrapper naming and its independent registry install ID:\n{stdout}"
     );
     assert!(
         stdout.contains("--target-profile") && stdout.contains("--agent-dir"),
@@ -245,7 +245,7 @@ fn unknown_argument_returns_clap_usage_error() {
 }
 
 #[test]
-fn install_dry_run_reports_shell_alias_without_creating_it() {
+fn install_dry_run_reports_omp_alias_wrapper_without_creating_it() {
     let temp = TestDir::new();
     let profile_agent = temp.0.join("home/.omp/profiles/demo/agent");
     let home = temp.0.join("home");
@@ -281,7 +281,7 @@ fn install_dry_run_reports_shell_alias_without_creating_it() {
         .expect("fake OMP invocation log is missing");
     assert_eq!(
         invocation_log, "--profile demo config path\n",
-        "dry-run invoked OMP shell-alias creation"
+        "dry-run invoked OMP alias-wrapper creation"
     );
     assert_eq!(
         cli_file_snapshot(&home),
@@ -306,8 +306,9 @@ fn install_dry_run_reports_shell_alias_without_creating_it() {
         "install --dry-run created installer state"
     );
     assert!(
-        stdout.contains("Would create OMP shell alias 'demo-alias' for profile 'demo'"),
-        "dry-run omitted the planned OMP shell alias: {stdout}"
+        stdout
+            .contains("Would ask OMP to create the alias wrapper 'demo-alias' for profile 'demo'"),
+        "dry-run omitted the planned OMP alias-wrapper creation: {stdout}"
     );
 }
 

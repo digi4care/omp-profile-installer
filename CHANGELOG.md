@@ -9,6 +9,13 @@ All notable changes to this project are documented here.
 - Add read-only local host diagnostics with `doctor` and Bash, Fish, and Zsh
   completions that honor the CLI's valid option combinations.
 
+### Changed
+
+- **Breaking:** replace package manifests `topology.yml` with `config.yml` and catalog paths `topologies/<slug>/` with `profiles/<slug>/`; reject the retired layouts.
+- **Breaking:** `--profile` selects the source package, while `--target-profile` selects the OMP destination. Retire `--topology`/`-t`; keep `--agent-dir` as the explicit destination-path option.
+- Migrate installer state and registry records from the `omp-topology` namespace to `omp-profile` without dropping installed records. Rename the CLI package and release/container namespaces to `omp-profile`.
+- Keep `--alias` for OMP-managed executable alias-wrapper creation; it does not select the installer registry identity.
+
 ## [0.3.0] - 2026-11-26
 
 ### Changed

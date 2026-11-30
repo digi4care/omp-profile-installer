@@ -109,7 +109,7 @@ fn run_cli_at(temp: &TestDir, agent_dir: &Path, cwd: &Path, args: &[&str]) -> Ou
     let mut command = cli_command(temp, cwd);
     command.args(args);
     if args.first() == Some(&"install") && !args.contains(&"--source") {
-        let source = default_legacy_source(temp);
+        let source = default_profile_source(temp);
         command.arg("--source").arg(source);
     }
     command
@@ -132,7 +132,7 @@ fn run_cli_with_skills(
     let mut command = cli_command(temp, Path::new(env!("CARGO_MANIFEST_DIR")));
     command.args(args);
     if args.first() == Some(&"install") && !args.contains(&"--source") {
-        let source = default_legacy_source(temp);
+        let source = default_profile_source(temp);
         command.arg("--source").arg(source);
     }
     command
@@ -144,7 +144,7 @@ fn run_cli_with_skills(
         .expect("failed to execute omp-profile")
 }
 
-fn default_legacy_source(temp: &TestDir) -> PathBuf {
+fn default_profile_source(temp: &TestDir) -> PathBuf {
     local_profile_source(
         temp,
         "task:\n  eager: always\n  autoParallel: on\n  maxConcurrency: 4\n  maxRecursionDepth: 2\ntool:\n  web:\n    enabled: true\n    merge: patch\n",
@@ -1739,16 +1739,16 @@ fn remove_does_not_prune_an_external_directory_through_a_symlinked_parent() {
 }
 
 #[test]
-fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory() {
+fn list_and_install_resolve_explicit_profile_source_outside_the_caller_directory() {
     let temp = TestDir::new();
 
     let outside_cwd = temp.0.join("outside-cwd");
     let source = local_named_profile_source(
         &temp,
-        "legacy-catalog",
+        "explicit-source",
         PROFILE,
         "task:\n  eager: always\n  autoParallel: true\n",
-        &[("catalog.md", b"legacy catalog payload\n")],
+        &[("catalog.md", b"explicit profile source payload\n")],
     );
     let decoy_profile = outside_cwd.join("profiles").join(PROFILE);
     fs::create_dir_all(decoy_profile.join("agent")).expect("failed to create decoy profile");
@@ -1777,7 +1777,7 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     let listing_text = String::from_utf8_lossy(&listing.stdout);
     assert!(
         listing_text.contains("digital-product-studio 1.0.0"),
-        "list did not use the supplied legacy catalog:\n{listing_text}"
+        "list did not use the supplied profile source:\n{listing_text}"
     );
     assert!(
         !listing_text.contains("9.9.9"),
@@ -1794,17 +1794,17 @@ fn list_and_install_resolve_legacy_catalog_source_outside_the_caller_directory()
     assert_success(&installed);
     assert!(
         agent_dir.join("catalog.md").is_file(),
-        "install did not use the supplied legacy catalog files"
+        "install did not use files from the supplied profile source"
     );
     assert!(
         !agent_dir.join("decoy.md").exists(),
         "install used profile files from the caller's working directory"
     );
     let config = fs::read_to_string(agent_dir.join("config.yml"))
-        .expect("install did not create config from the legacy catalog");
+        .expect("install did not create config from the supplied profile source");
     assert!(
         config.contains("autoParallel: true"),
-        "install did not use the supplied legacy catalog config:\n{config}"
+        "install did not use config from the supplied profile source:\n{config}"
     );
     assert!(
         !config.contains("decoy: true"),
@@ -2424,7 +2424,7 @@ fn install_rejects_an_identical_but_unowned_profile_file() {
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     fs::write(&config, original_config).expect("failed to seed config.yml");
 
-    let source = default_legacy_source(&temp)
+    let source = default_profile_source(&temp)
         .join("profiles")
         .join(PROFILE)
         .join("agent/agents/marketing.md");
@@ -3262,7 +3262,7 @@ fn cli_guidance_multi_owner_collision_names_file_owner_install_id() {
 
 #[cfg(unix)]
 #[test]
-fn cli_guidance_disjoint_topologies_share_target_under_independent_aliases() {
+fn cli_guidance_disjoint_profiles_share_target_under_independent_install_ids() {
     let temp = TestDir::new();
     let default_agent_dir = temp.0.join("default-agent");
     let profile_agent_dir = temp.0.join("unused-profile-agent");
@@ -3535,7 +3535,7 @@ fn default_target_comes_from_omp_config_path() {
     )
     .expect("failed to build isolated PATH");
 
-    let source = default_legacy_source(&temp);
+    let source = default_profile_source(&temp);
     let output = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")))
         .args(["install", "--profile", PROFILE, "--source"])
         .arg(source)
@@ -3668,7 +3668,7 @@ fn config_yaml_default_install_preserves_existing_config_and_publishes_candidate
     );
 }
 #[test]
-fn update_with_version_refreshes_an_existing_recorded_alias() {
+fn update_with_version_refreshes_an_existing_recorded_install_id() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");

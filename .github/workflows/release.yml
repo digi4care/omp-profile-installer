@@ -1,6 +1,6 @@
 # Publishes a signed GitHub Release for the Rust omp-profile CLI.
 #
-# Trigger: push a SemVer tag, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+# Trigger: push the current SemVer tag, e.g. `git tag v0.4.0 && git push origin v0.4.0`.
 # Full maintainer instructions live in RELEASING.md; this header summarizes
 # the trust model.
 #

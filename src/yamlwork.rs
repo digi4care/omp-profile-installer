@@ -253,21 +253,21 @@ pub fn merge_config(
 }
 
 fn merge_level(
-    topo_map: &Mapping,
+    profile_map: &Mapping,
     user: &Document,
     user_map: Option<Mapping>,
     at_root: bool,
     level: &Value,
     path: &mut Vec<String>,
 ) -> Result<(), CliError> {
-    for (key_node, value_node) in topo_map.iter() {
+    for (key_node, value_node) in profile_map.iter() {
         let key = key_text(&key_node)?;
         let user_value: Option<&Value> = match level {
             Value::Map(map) => map.get(&key),
             _ => None,
         };
-        let topo_child = value_node.as_mapping().filter(|child| !child.is_empty());
-        if let (Some(topo_child), Some(Value::Map(_))) = (topo_child, user_value) {
+        let profile_child_map = value_node.as_mapping().filter(|child| !child.is_empty());
+        if let (Some(profile_child), Some(Value::Map(_))) = (profile_child_map, user_value) {
             let child_cst = user_map
                 .as_ref()
                 .and_then(|mapping| mapping.get(&key))
@@ -278,7 +278,7 @@ fn merge_level(
                 });
             path.push(key.clone());
             merge_level(
-                topo_child,
+                profile_child,
                 user,
                 child_cst,
                 false,

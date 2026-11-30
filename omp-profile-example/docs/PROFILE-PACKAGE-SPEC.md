@@ -98,6 +98,11 @@ ensures the default install ID derived from the agent directory meets the
 installer's lowercase identifier rules. Use the repository's documented validation workflow for any additional package checks.
 Profile repositories are not Rust crates. Their push validation should check the package contract with the installer CLI; Rust tests, Clippy, and formatting gates apply to changes in the installer repository, not profile payloads.
 
-The v0.4.0 release retired the old `topology.yml` manifest name and the `topologies/<directory>/` catalog layout. A source still carrying either is rejected with migration guidance, not silently misread: rename the root manifest to `config.yml` and the catalog directory to `profiles/` (catalog packages then live at `profiles/<name>/config.yml`). New and maintained standalone profiles should use the source-root layout specified here.
+The v0.4.0 CLI rejects the old `topology.yml` manifest name and
+`topologies/<directory>/` catalog layout, with migration guidance rather than
+silently misreading either layout. Rename the root manifest to `config.yml`
+and the catalog directory to `profiles/` (catalog packages then live at
+`profiles/<name>/config.yml`). New and maintained standalone profiles should
+use the source-root layout specified here.
 
 

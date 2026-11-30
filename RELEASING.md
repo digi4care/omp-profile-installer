@@ -77,8 +77,8 @@ anything is published.
    else):
 
    ```sh
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.4.0
+   git push origin v0.4.0
    ```
 
 3. The `Release` workflow (`.github/workflows/release.yml`) builds all three

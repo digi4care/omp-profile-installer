@@ -1298,7 +1298,7 @@ fn second_install_id_dry_run_and_lifecycle_are_isolated_from_default_install() {
 
 #[test]
 
-fn second_alias_config_merge_cannot_rewrite_another_alias_owned_key() {
+fn second_install_id_config_merge_cannot_rewrite_first_install_id_owned_key() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("omp-dps");
@@ -1382,7 +1382,7 @@ fn second_alias_config_merge_cannot_rewrite_another_alias_owned_key() {
 
 #[test]
 
-fn second_alias_rejects_shared_file_collision_without_mutation() {
+fn second_install_id_rejects_shared_file_collision_without_mutation() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("omp-dps");
@@ -1451,7 +1451,7 @@ fn second_alias_rejects_shared_file_collision_without_mutation() {
 }
 
 #[test]
-fn second_alias_rejects_byte_identical_shared_file_without_mutation() {
+fn second_install_id_rejects_byte_identical_shared_file_without_mutation() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("shared-agent");
@@ -1534,7 +1534,7 @@ fn second_alias_rejects_byte_identical_shared_file_without_mutation() {
 }
 
 #[test]
-fn checked_in_digital_product_studio_alias_collisions_fail_closed_in_both_orders() {
+fn checked_in_digital_product_studio_install_id_collisions_fail_closed_in_both_orders() {
     let temp = TestDir::new();
     let source_root = temp.0.join("collision-source");
     write_profile(
@@ -1668,7 +1668,7 @@ fn checked_in_digital_product_studio_alias_collisions_fail_closed_in_both_orders
 }
 
 #[test]
-fn second_alias_cannot_claim_first_alias_config_candidate() {
+fn second_install_id_cannot_claim_first_install_id_config_candidate() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("candidate-agent");
@@ -1876,7 +1876,7 @@ fn remove_scopes_same_relative_skills_to_each_recorded_root() {
 }
 
 #[test]
-fn replace_update_cannot_remove_another_alias_merge_owned_config_key() {
+fn replace_update_cannot_remove_another_install_id_merge_owned_config_key() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("replace-agent");
@@ -2011,7 +2011,7 @@ fn replace_update_cannot_remove_another_alias_merge_owned_config_key() {
 }
 
 #[test]
-fn second_alias_install_and_remove_preserve_first_alias_recovery_snapshot() {
+fn second_install_id_remove_preserves_first_install_id_recovery_snapshot() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("recovery-alias-agent");
@@ -2526,7 +2526,7 @@ fn malformed_ownership_config_fails_closed_before_remove_mutates_target() {
 }
 
 #[test]
-fn update_reinstalls_when_registry_alias_has_no_ownership_manifest() {
+fn update_reinstalls_when_install_id_has_no_ownership_manifest() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
     let agent_dir = temp.0.join("agent");
@@ -2605,7 +2605,7 @@ fn default_git_branch_uses_commit_from_normal_ls_remote_symref_output() {
     registry["aliases"]["remote"]["source"] = serde_json::json!({
         "kind": "github",
         "owner": "example",
-        "repo": "topologies"
+        "repo": "profiles"
     });
     registry["aliases"]["remote"]["resolved_commit"] = serde_json::json!(old_commit);
     registry["aliases"]["remote"]
@@ -2626,7 +2626,7 @@ fn default_git_branch_uses_commit_from_normal_ls_remote_symref_output() {
         format!(
             "#!/bin/sh\n\
              if [ \"$1\" = ls-remote ] && [ \"$2\" = --symref ] && \
-             [ \"$3\" = https://github.com/example/topologies.git ] && \
+             [ \"$3\" = https://github.com/example/profiles.git ] && \
              [ \"$4\" = HEAD ]; then\n\
                printf 'ref: refs/heads/main\\tHEAD\\n%s\\tHEAD\\n' '{current_commit}'\n\
              else\n\
