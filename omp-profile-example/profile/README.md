@@ -48,4 +48,4 @@ Omit `--target-profile example` to install into your currently active profile in
 
 For a new profile package, change the package slug, description, and version in `config.yml`; replace `agent/RULES.md` with the package's actual instructions; and add a dated version entry to `CHANGELOG.md` beside `config.yml`. Keep profile-specific design records in the profile repository's own `docs/` directory, outside the installed `agent/` payload.
 
-When publishing a profile repository, set its GitHub topics to `omp-profiles` and `omp-profile` so it can be found through periodic searches for those topics. These are GitHub repository topics, not `config.yml` tags.
+The profile website still needs to be built. Once available, it will use the GitHub topic `omp-profile` to discover repositories. Adding this topic is optional: the package remains valid without it, but the website will not find or list that repository through its topic search. The additional topic `omp-profiles` may also be used. These are GitHub repository topics, not `config.yml` tags.

@@ -23,7 +23,7 @@ Agree on the profile's purpose, intended users, tasks, behavior, extra instructi
 2. Copy the *contents* of `profile/` into the root of the new profile repository, so `config.yml`, `CHANGELOG.md`, and `agent/` sit at the repository root. That root-level layout is what `github:OWNER/REPO` source resolution reads; keep the human-facing `README.md` and profile-specific design records at the repository root and in its `docs/` as well — only `agent/` is installed.
 3. Replace the example slug, description, rules, and README content with the approved profile requirements. The README must explain what the profile does, what instructions it adds, prerequisites, limits, and how to install or use it. Link to the [installer repository](https://github.com/digi4care/omp-profile-installer) so readers can find the installer.
 4. Only files under `agent/` are installed.
-5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. Set the GitHub repository topics to `omp-profiles` and `omp-profile` so the profile can be found through periodic searches for those GitHub topics. These are GitHub repository topics, not `config.yml` tags.
+5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. The profile website still needs to be built; once available, it will use the GitHub topic `omp-profile` to discover repositories. Adding this topic is optional: repositories without it remain valid but will not be found through the website's topic search. The additional topic `omp-profiles` may also be used. These are GitHub repository topics, not `config.yml` tags.
 
 ## AI-assisted workflow
 

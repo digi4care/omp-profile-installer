@@ -23,9 +23,12 @@ Every claim must be verifiable in the profile's own source
 `agent/config.yml`, `agent/agents/`,
 `agent/skills/`) — do not describe behavior the files do not
 implement. Delete sections that do not apply rather than leaving placeholders.
-When publishing a profile repository, set its GitHub repository topics to
-`omp-profiles` and `omp-profile` so it can be found through periodic searches.
-These are GitHub topics, not `config.yml` tags.
+The profile website still needs to be built. Once available, it will use the
+GitHub topic `omp-profile` to discover repositories. Adding this topic is
+optional: without it, the package remains valid but the website will not find
+or list that repository through its topic search. The additional topic
+`omp-profiles` may also be used. These are GitHub repository topics, not
+`config.yml` tags.
 
 ---
 
