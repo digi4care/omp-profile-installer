@@ -1823,6 +1823,7 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
             "installed_at": report.installed_at,
             "installed_commit": report.installed_commit,
             "installed_digest": report.installed_digest,
+            "installed_version": report.installed_version,
             "manifest": manifest,
             "manifest_profile": manifest_profile,
             "freshness": freshness,
@@ -1849,6 +1850,10 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
             None => println!("source: {}", report.source.describe()),
         }
         println!("installed at: {}", report.installed_at);
+        match &report.installed_version {
+            Some(version) => println!("installed version: {version}"),
+            None => println!("installed version: not recorded"),
+        }
         if let Some(commit) = &report.installed_commit {
             println!("installed commit: {commit}");
         }

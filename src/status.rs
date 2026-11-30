@@ -87,6 +87,11 @@ pub struct AliasStatus {
     /// Digest of the overlay inputs at install time, when an overlay was
     /// applied.
     pub installed_digest: Option<String>,
+    /// Profile package version recorded in the ownership manifest
+    /// (`profile_version`, falling back to a legacy `topology_version`
+    /// spelling, the same order update reads them). `None` when the
+    /// manifest is missing or records no string version.
+    pub installed_version: Option<String>,
     /// Ownership-manifest presence/health for the target agent directory.
     pub manifest: ManifestStatus,
     /// Up-to-date/update-available result against the current source.
@@ -123,7 +128,7 @@ pub fn status_for_entry(
     entry: &RegistryEntry,
     state_anchor: &Path,
 ) -> Result<AliasStatus, CliError> {
-    let manifest = manifest_status(install_id, entry, state_anchor)?;
+    let (manifest, installed_version) = manifest_status(install_id, entry, state_anchor)?;
     let freshness = freshness(entry);
     Ok(AliasStatus {
         install_id: install_id.to_string(),
@@ -136,6 +141,7 @@ pub fn status_for_entry(
         installed_at: entry.installed_at.clone(),
         installed_commit: entry.resolved_commit.clone(),
         installed_digest: entry.overlay_digest.clone(),
+        installed_version,
         manifest,
         freshness,
     })
@@ -143,12 +149,14 @@ pub fn status_for_entry(
 
 /// Manifest presence/health: present and its profile matches the entry.
 /// Reads the ownership manifest this install ID owns (per-install or
-/// legacy).
+/// legacy) once, and also returns the installed profile version it
+/// records (`profile_version`, then legacy `topology_version`), when
+/// that value is a string.
 fn manifest_status(
     install_id: &str,
     entry: &RegistryEntry,
     state_anchor: &Path,
-) -> Result<ManifestStatus, CliError> {
+) -> Result<(ManifestStatus, Option<String>), CliError> {
     let manifest_path = state::manifest_path_for_slot(
         &entry.agent_dir,
         state_anchor,
@@ -156,14 +164,20 @@ fn manifest_status(
         entry.manifest_slot,
     )?;
     let Some(manifest) = state::load_manifest_at(&manifest_path, state_anchor)? else {
-        return Ok(ManifestStatus::Missing);
+        return Ok((ManifestStatus::Missing, None));
     };
-    match profile::manifest_profile(&manifest) {
-        Some(name) if name == entry.profile => Ok(ManifestStatus::Healthy),
-        other => Ok(ManifestStatus::Mismatched {
+    let installed_version = manifest
+        .get("profile_version")
+        .or_else(|| manifest.get("topology_version"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let status = match profile::manifest_profile(&manifest) {
+        Some(name) if name == entry.profile => ManifestStatus::Healthy,
+        other => ManifestStatus::Mismatched {
             manifest_profile: other.map(str::to_string),
-        }),
-    }
+        },
+    };
+    Ok((status, installed_version))
 }
 
 /// Resolve the current source pin/digest and compare with the recorded
