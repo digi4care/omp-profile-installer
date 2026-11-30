@@ -5,7 +5,7 @@
 # what the GitHub Actions pull-request workflow (.github/workflows/rust-gates.yml)
 # invokes, so local and CI results always come from the same pinned toolchain.
 #
-# Requires: docker, unless OMP_TOPOLOGY_RUST_CONTAINER=1 selects the
+# Requires: docker, unless OMP_PROFILE_RUST_CONTAINER=1 selects the
 # already-containerized path used by compose.yaml.
 #
 # Toolchain: rust:1.100.0 (matches rust-toolchain.toml). rustfmt and clippy
@@ -22,14 +22,14 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="rust:1.100.0"
 
-if [ "${OMP_TOPOLOGY_RUST_CONTAINER:-0}" != "1" ]; then
+if [ "${OMP_PROFILE_RUST_CONTAINER:-0}" != "1" ]; then
     # Build artifacts go to a container-local scratch dir, never the host
     # repository's (possibly root-owned or reused) target/ directory.
     exec docker run --rm \
         --volume "$ROOT":/repo \
         --workdir /repo \
-        --env CARGO_TARGET_DIR=/tmp/omp-topology-target \
-        --env OMP_TOPOLOGY_RUST_CONTAINER=1 \
+        --env CARGO_TARGET_DIR=/tmp/omp-profile-target \
+        --env OMP_PROFILE_RUST_CONTAINER=1 \
         "$IMAGE" sh -c '
             set -eu
             apt-get update

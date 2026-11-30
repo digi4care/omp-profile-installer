@@ -1,7 +1,7 @@
-//! Topology source resolution and caching.
+//! Profile source resolution and caching.
 //!
-//! A source is either one root-level package (`topology.yml` and `agent/`)
-//! or a legacy catalog with `topologies/<slug>/` packages. GitHub sources
+//! A source is either one root-level package (`config.yml` and `agent/`)
+//! or a catalog with `profiles/<slug>/` packages. GitHub sources
 //! are pinned and cached; local sources are canonicalized and used in place.
 //!
 //! * `github:OWNER/REPO` — fetched from GitHub with the Git CLI and pinned
@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{CliError, io_err};
 use crate::fsx;
-use crate::topology;
+use crate::profile;
 
 /// Marker file inside a completed cache checkout; its presence is what
 /// makes a cache entry trustworthy, so an interrupted clone can never be
@@ -56,25 +56,25 @@ fn staging_name(prefix: &str) -> String {
 
 /// A parsed profile-package or legacy-catalog source specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TopologySource {
+pub enum ProfileSource {
     /// `github:OWNER/REPO`.
     GitHub { owner: String, repo: String },
     /// A canonicalized local path containing a root package or catalog.
     Local { path: PathBuf },
 }
 
-impl TopologySource {
+impl ProfileSource {
     /// Parse `github:OWNER/REPO` or a local path.
     ///
     /// Local paths are expanded (`~`) and canonicalized here, so a
-    /// [`TopologySource::Local`] always carries an absolute path containing
-    /// either a root `topology.yml` package or a `topologies/` catalog.
-    pub fn parse(spec: &str) -> Result<TopologySource, CliError> {
+    /// [`ProfileSource::Local`] always carries an absolute path containing
+    /// either a root `config.yml` package or a `profiles/` catalog.
+    pub fn parse(spec: &str) -> Result<ProfileSource, CliError> {
         let spec = spec.trim();
         if spec.is_empty() {
             return Err(CliError::Usage(
                 "source must not be empty: use 'github:OWNER/REPO' or a local \
-                 path containing a root topology.yml or a topologies/ catalog"
+                 path containing a root config.yml or a profiles/ catalog"
                     .to_string(),
             ));
         }
@@ -88,17 +88,17 @@ impl TopologySource {
     }
 }
 
-impl fmt::Display for TopologySource {
+impl fmt::Display for ProfileSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TopologySource::GitHub { owner, repo } => write!(f, "github:{owner}/{repo}"),
-            TopologySource::Local { path } => write!(f, "{}", path.display()),
+            ProfileSource::GitHub { owner, repo } => write!(f, "github:{owner}/{repo}"),
+            ProfileSource::Local { path } => write!(f, "{}", path.display()),
         }
     }
 }
 
 /// Validate `github:OWNER/REPO` pieces against GitHub's naming rules.
-fn parse_github(spec: &str, rest: &str) -> Result<TopologySource, CliError> {
+fn parse_github(spec: &str, rest: &str) -> Result<ProfileSource, CliError> {
     let invalid = || {
         CliError::Usage(format!(
             "invalid GitHub source '{spec}': expected 'github:OWNER/REPO' with \
@@ -124,7 +124,7 @@ fn parse_github(spec: &str, rest: &str) -> Result<TopologySource, CliError> {
     }
     // Lowercase so display and cache identity are canonical regardless of
     // how the user typed the spec (GitHub names are case-insensitive).
-    Ok(TopologySource::GitHub {
+    Ok(ProfileSource::GitHub {
         owner: owner.to_ascii_lowercase(),
         repo: repo.to_ascii_lowercase(),
     })
@@ -134,7 +134,7 @@ fn parse_github(spec: &str, rest: &str) -> Result<TopologySource, CliError> {
 /// with an optional trailing `/` or `.git`) to the canonical
 /// `github:OWNER/REPO` identity, so every spelling of the same
 /// repository stores, displays, and caches as one source.
-fn parse_github_url(spec: &str) -> Result<TopologySource, CliError> {
+fn parse_github_url(spec: &str) -> Result<ProfileSource, CliError> {
     let invalid = || {
         CliError::Usage(format!(
             "invalid GitHub URL '{spec}': expected \
@@ -154,7 +154,7 @@ fn parse_github_url(spec: &str) -> Result<TopologySource, CliError> {
 }
 
 /// Canonicalize a local path and require a root package or catalog.
-fn parse_local(spec: &str) -> Result<TopologySource, CliError> {
+fn parse_local(spec: &str) -> Result<ProfileSource, CliError> {
     let expanded = fsx::expanduser(Path::new(spec));
     let canonical = std::fs::canonicalize(&expanded).map_err(|err| {
         CliError::Usage(format!(
@@ -163,14 +163,14 @@ fn parse_local(spec: &str) -> Result<TopologySource, CliError> {
             expanded.display()
         ))
     })?;
-    if !topology::has_source_layout(&canonical)? {
+    if !profile::has_source_layout(&canonical)? {
         return Err(CliError::Usage(format!(
             "local source '{spec}' is not a profile or catalog source: {} \
-             contains neither a root topology.yml package nor a topologies/ catalog",
+             contains neither a root config.yml package nor a profiles/ catalog",
             canonical.display()
         )));
     }
-    Ok(TopologySource::Local { path: canonical })
+    Ok(ProfileSource::Local { path: canonical })
 }
 
 /// `true` for a full 40-character lowercase/uppercase hex commit SHA.
@@ -230,7 +230,7 @@ fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
         } else {
             stderr.to_string()
         };
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "failed to fetch '{label}' via git: {detail}; check that the \
              repository exists, the ref is valid, and network access to \
              github.com is available"
@@ -251,10 +251,10 @@ fn github_url(owner: &str, repo: &str) -> String {
 /// to resolve and are rejected. Intended for cheap remote checks such as
 /// update availability on `status`.
 pub fn resolve_remote_commit(
-    source: &TopologySource,
+    source: &ProfileSource,
     reference: Option<&str>,
 ) -> Result<String, CliError> {
-    let TopologySource::GitHub { owner, repo } = source else {
+    let ProfileSource::GitHub { owner, repo } = source else {
         return Err(CliError::Usage(format!(
             "source '{source}' is a local path with no remote ref to resolve; \
              --ref only applies to 'github:' sources"
@@ -297,7 +297,7 @@ fn github_resolve_commit(
                 .find(|(sha, name)| *name == "HEAD" && is_full_sha(sha))
                 .map(|(sha, _)| sha.to_ascii_lowercase())
                 .ok_or_else(|| {
-                    CliError::Topology(format!(
+                    CliError::Profile(format!(
                         "could not determine the default branch of '{label}': \
                          'git ls-remote --symref' returned no HEAD commit; \
                          pass --ref with a branch, tag, or commit SHA"
@@ -347,7 +347,7 @@ fn pick_remote_sha(out: &str, reference: &str, label: &str) -> Result<String, Cl
     }
     match suffix_matches.len() {
         1 => Ok(suffix_matches[0].to_ascii_lowercase()),
-        _ => Err(CliError::Topology(format!(
+        _ => Err(CliError::Profile(format!(
             "no unambiguous branch or tag named '{reference}' on '{label}'; \
              check the spelling or pass a full 40-hex commit SHA"
         ))),
@@ -377,7 +377,7 @@ fn git_clone_checkout(url: &str, commit: &str, dest: &Path, label: &str) -> Resu
     let head = git_dir(&["rev-parse", "HEAD"])?;
     let head = head.trim();
     if head != commit {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "checkout of '{label}' at commit {commit} produced HEAD {head}; \
              refusing to cache a tree that does not match the pinned commit"
         )));
@@ -388,7 +388,7 @@ fn git_clone_checkout(url: &str, commit: &str, dest: &Path, label: &str) -> Resu
 /// Persistent checkout: `<cache_root>/<owner>/<repo>/<commit>`.
 ///
 /// Owner and repo are already normalized lowercase by
-/// [`TopologySource::parse`], so the nested path is an unambiguous cache
+/// [`ProfileSource::parse`], so the nested path is an unambiguous cache
 /// identity. The fetch lands in a staging sibling and is renamed into
 /// place, so concurrent resolvers and crashed clones can never expose a
 /// partial tree. An existing checkout with its marker is reused as-is —
@@ -421,7 +421,7 @@ fn checkout_cached(
     // reuse, and prune. Refuse to write through them.
     for dir in [&owner_dir, &repo_dir] {
         if fsx::is_symlink(dir) {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "cache path {} is a symlink; refusing to write through it, \
                  remove the link and retry",
                 dir.display()
@@ -447,7 +447,7 @@ fn checkout_cached(
     // A symlinked commit dir is never removed: remove_dir_all would fail
     // on the link itself, and recreating through it would write elsewhere.
     if fsx::is_symlink(&final_dir) {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "cache entry {} is a symlink; refusing to reuse or replace it, \
              remove the link and retry",
             final_dir.display()
@@ -529,7 +529,7 @@ impl CheckoutLease {
         // Fail closed on a planted symlink: a lease is never created
         // through, or locked on behalf of, a link.
         if fsx::is_symlink(&path) {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "cache lease {} is a symlink; refusing to use it, remove the \
                  link and retry",
                 path.display()
@@ -543,7 +543,7 @@ impl CheckoutLease {
             .open(&path)
             .map_err(|err| io_err(&path, err))?;
         if fsx::is_symlink(&path) {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "cache lease {} is a symlink; refusing to use it, remove the \
                  link and retry",
                 path.display()
@@ -630,7 +630,7 @@ fn discard_stale_checkout(dir: &Path) -> Result<bool, CliError> {
             // existence alone; reuse is safe only for a verifiably
             // complete entry, otherwise fail closed.
             if !completed_checkout(dir) {
-                return Err(CliError::Topology(format!(
+                return Err(CliError::Profile(format!(
                     "cache entry {} is incomplete but its lease cannot be \
                      exclusively claimed; refusing to delete it, remove the \
                      entry manually and retry",
@@ -659,16 +659,16 @@ fn checkout_ephemeral(owner: &str, repo: &str, commit: &str) -> Result<PathBuf, 
 
 /// A resolved source: a root-level profile package or legacy catalog, the
 /// pinned commit (GitHub only), the source root to hand to
-/// [`topology::find_topology`]/[`topology::list_topologies`], the ephemeral
+/// [`profile::find_profile`]/[`profile::list_profiles`], the ephemeral
 /// staging directory to clean up for dry runs, and — for persistent GitHub
 /// cache checkouts — the active-use lease that keeps pruning from deleting
 /// the tree while it is being read.
 #[derive(Debug)]
 pub struct SourceCheckout {
-    pub source: TopologySource,
+    pub source: ProfileSource,
     /// Full 40-hex commit SHA for GitHub sources; `None` for local sources.
     pub commit: Option<String>,
-    /// Root containing a profile package or legacy `topologies/` catalog.
+    /// Root containing a profile package or `profiles/` catalog.
     pub root: PathBuf,
     /// Dry-run staging directory; removed on drop.
     staging: Option<PathBuf>,
@@ -689,9 +689,9 @@ impl Drop for SourceCheckout {
     }
 }
 
-/// Resolve a source spec to a usable topology-tree root.
+/// Resolve a source spec to a usable profile-tree root.
 ///
-/// * `spec`: `github:OWNER/REPO` or a local path (see [`TopologySource::parse`]).
+/// * `spec`: `github:OWNER/REPO` or a local path (see [`ProfileSource::parse`]).
 /// * `reference`: branch, tag, or full 40-hex SHA for GitHub sources; must
 ///   be `None` for local sources and when omitted resolves the remote's
 ///   default `HEAD`.
@@ -702,8 +702,8 @@ impl Drop for SourceCheckout {
 ///   persistent cache behind.
 ///
 /// The returned root can be passed straight to
-/// [`topology::find_topology`], [`topology::list_topologies`], and
-/// [`topology::topology_metadata`]. Keep the returned [`SourceCheckout`]
+/// [`profile::find_profile`], [`profile::list_profiles`], and
+/// [`profile::profile_metadata`]. Keep the returned [`SourceCheckout`]
 /// alive until the last read of the tree finishes: for persistent GitHub
 /// cache checkouts it holds the shared active-use lease that keeps
 /// concurrent cache pruning from deleting the checkout mid-read.
@@ -712,9 +712,9 @@ pub fn resolve(
     reference: Option<&str>,
     cache_root: Option<&Path>,
 ) -> Result<SourceCheckout, CliError> {
-    let source = TopologySource::parse(spec)?;
+    let source = ProfileSource::parse(spec)?;
     match &source {
-        TopologySource::GitHub { owner, repo } => {
+        ProfileSource::GitHub { owner, repo } => {
             let commit = resolve_remote_commit(&source, reference)?;
             match cache_root {
                 Some(cache_root) => {
@@ -739,7 +739,7 @@ pub fn resolve(
                 }
             }
         }
-        TopologySource::Local { path } => {
+        ProfileSource::Local { path } => {
             if let Some(reference) = reference {
                 return Err(CliError::Usage(format!(
                     "--ref '{reference}' is only valid for 'github:' sources; \
@@ -796,13 +796,13 @@ pub fn resolve(
 /// return value is the number of cache dirs removed.
 pub fn prune_cache(
     cache_root: &Path,
-    source: &TopologySource,
+    source: &ProfileSource,
     referenced_commits: &BTreeSet<String>,
     keep_unreferenced: usize,
 ) -> Result<usize, CliError> {
     use std::time::SystemTime;
 
-    let TopologySource::GitHub { owner, repo } = source else {
+    let ProfileSource::GitHub { owner, repo } = source else {
         return Ok(0);
     };
     let owner_dir = cache_root.join(owner);
@@ -874,16 +874,21 @@ pub fn prune_cache(
     Ok(removed)
 }
 
-/// Deterministic digest of a topology's declared metadata and `agent/`
+/// Deterministic digest of a profile's declared metadata and `agent/`
 /// overlay for drift status.
 ///
-/// The topology's own `topology.yml` feeds the hash first, framed as the
-/// relative path `/topology.yml` — a spelling no overlay file can
-/// collide with, since every overlay relative path must pass
-/// [`fsx::safe_rel`] — so metadata-only version bumps still change the
-/// digest. Every overlay file — sorted by relative path, `config.yml`
-/// included, same safety rules as [`topology::source_agent_files`] —
-/// then feeds `path NUL length contents 0xFF` into the same SHA-256.
+/// The package's own `config.yml` feeds the hash first, framed under the
+/// frozen label `/topology.yml`: that is the spelling installers recorded
+/// before the v0.4 manifest rename, and keeping it means a registry entry
+/// written by an older installer still matches an unchanged package
+/// instead of reporting false drift. The label is a pure domain
+/// separator — it no longer names the on-disk file, and it cannot collide
+/// with an overlay file because every overlay relative path must pass
+/// [`fsx::safe_rel`] and so never begins with `/` — so metadata-only
+/// version bumps still change the digest. Every overlay file — sorted by
+/// relative path, `config.yml` included, same safety rules as
+/// [`profile::source_agent_files`] — then feeds
+/// `path NUL length contents 0xFF` into the same SHA-256.
 /// Contents stream through a fixed-size stack buffer, so digest memory
 /// is O(1) no matter how large the metadata, the overlay, or the largest
 /// file grows; `length` is the file's lstat size recorded in the framing,
@@ -895,24 +900,30 @@ pub fn prune_cache(
 /// computed for identical trees remain identical across machines and
 /// runs. An overlay with no files contributes nothing beyond the
 /// metadata frame.
-pub fn overlay_digest(topology_dir: &Path) -> Result<String, CliError> {
+pub fn overlay_digest(profile_dir: &Path) -> Result<String, CliError> {
     use sha2::Digest as _;
 
     let mut hasher = sha2::Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     // The declared metadata is itself part of the source: a version bump
     // with no overlay change must still register as drift.
-    let metadata_path = topology_dir.join("topology.yml");
+    let metadata_path = profile_dir.join("config.yml");
     hash_framed_file(
         &mut hasher,
         "/topology.yml",
         &metadata_path,
         &mut buffer,
-        "topology metadata file",
+        "profile package metadata file",
     )?;
-    let files = topology::source_overlay_paths(topology_dir)?;
+    let files = profile::source_overlay_paths(profile_dir)?;
     for (rel, path) in &files {
-        hash_framed_file(&mut hasher, rel, path, &mut buffer, "topology overlay file")?;
+        hash_framed_file(
+            &mut hasher,
+            rel,
+            path,
+            &mut buffer,
+            "profile package overlay file",
+        )?;
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
@@ -926,14 +937,14 @@ pub fn overlay_digest(topology_dir: &Path) -> Result<String, CliError> {
 /// Hash one source file into `hasher` under the deterministic
 /// `path NUL length contents 0xFF` framing shared by [`overlay_digest`].
 ///
-/// `rel` is the framing path (metadata uses the collision-proof
-/// `/topology.yml` spelling; overlay callers pass their `safe_rel`
-/// relative path), `label` names the file class in diagnostics, and
-/// `buffer` is the caller-owned streaming scratch, keeping digest memory
-/// O(1). The file must be a real, non-symlink regular file, and its
-/// streamed byte count must match the lstat size exactly — a file that
-/// shrinks or grows mid-hash fails instead of silently hashing a torn
-/// view.
+/// `rel` is the framing path (metadata uses the frozen, collision-proof
+/// `/topology.yml` label — see [`overlay_digest`] — while overlay callers
+/// pass their `safe_rel` relative path), `label` names the file class in
+/// diagnostics, and `buffer` is the caller-owned streaming scratch,
+/// keeping digest memory O(1). The file must be a real, non-symlink
+/// regular file, and its streamed byte count must match the lstat size
+/// exactly — a file that shrinks or grows mid-hash fails instead of
+/// silently hashing a torn view.
 fn hash_framed_file(
     hasher: &mut sha2::Sha256,
     rel: &str,
@@ -946,13 +957,13 @@ fn hash_framed_file(
 
     let stat = std::fs::symlink_metadata(path).map_err(|err| io_err(path, err))?;
     if stat.file_type().is_symlink() {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "{label} {} is a symlink; refusing to hash it",
             path.display()
         )));
     }
     if !stat.file_type().is_file() {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "{label} {} is not a regular file",
             path.display()
         )));
@@ -969,7 +980,7 @@ fn hash_framed_file(
             .read(&mut buffer[..want])
             .map_err(|err| io_err(path, err))?;
         if read == 0 {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "{label} {} changed size while hashing: \
                  expected {length} bytes, file ended early",
                 path.display()
@@ -980,7 +991,7 @@ fn hash_framed_file(
     }
     // A final read detects growth past the recorded length.
     if file.read(buffer).map_err(|err| io_err(path, err))? != 0 {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "{label} {} changed size while hashing: \
              expected {length} bytes, file kept going",
             path.display()
@@ -1021,7 +1032,7 @@ mod tests {
         std::fs::write(checkout_dir.join(CHECKOUT_MARKER), b"complete\n")
             .expect("failed to mark cache checkout complete");
 
-        let source = TopologySource::GitHub {
+        let source = ProfileSource::GitHub {
             owner: owner.to_string(),
             repo: repo.to_string(),
         };
@@ -1097,7 +1108,7 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(CliError::Topology(message))
+                Err(CliError::Profile(message))
                     if message.contains(
                         "incomplete but its lease cannot be exclusively claimed; refusing to delete it"
                     )

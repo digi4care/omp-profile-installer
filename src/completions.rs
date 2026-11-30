@@ -449,18 +449,18 @@ fn valid_candidate(candidate: &OsStr, words: &[OsString], current_index: usize) 
 
     match command {
         "doctor" | "status" | "remove" => {
-            if has("--install-id") && (is("--profile") || is("--agent-dir"))
-                || has("--profile") && (is("--install-id") || is("--agent-dir"))
-                || has("--agent-dir") && (is("--install-id") || is("--profile"))
+            if has("--install-id") && (is("--target-profile") || is("--agent-dir"))
+                || has("--target-profile") && (is("--install-id") || is("--agent-dir"))
+                || has("--agent-dir") && (is("--install-id") || is("--target-profile"))
             {
                 return false;
             }
         }
         "install" => {
-            if has("--agent-dir") && (is("--profile") || is("--alias"))
-                || has("--profile") && is("--agent-dir")
+            if has("--agent-dir") && (is("--target-profile") || is("--alias"))
+                || has("--target-profile") && is("--agent-dir")
                 || has("--alias") && is("--agent-dir")
-                || is("--alias") && !has("--profile")
+                || is("--alias") && !has("--target-profile")
                 || is("--ref") && !has("--source")
                 || has("--config-merge") && is("--config-replace")
                 || has("--config-replace") && (is("--config-merge") || is("--config-precedence"))
@@ -492,8 +492,8 @@ fn update_ref_is_github_source(words: &[OsString]) -> bool {
     if option_present(words, "--source") {
         return option_value(words, "--source").is_some_and(|spec| {
             matches!(
-                crate::source::TopologySource::parse(spec),
-                Ok(crate::source::TopologySource::GitHub { .. })
+                crate::source::ProfileSource::parse(spec),
+                Ok(crate::source::ProfileSource::GitHub { .. })
             )
         });
     }

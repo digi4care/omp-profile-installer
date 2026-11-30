@@ -1,9 +1,9 @@
 //! Supported `~/.omp/agent/**` → `~/.omp/profiles/<name>/agent/**` symlinks.
 //!
-//! The default-to-topology pattern links a directory inside the main agent
+//! The default-to-profile pattern links a directory inside the main agent
 //! directory (for example `~/.omp/agent/sessions`) into the installed
 //! profile's own agent tree (`~/.omp/profiles/<name>/agent/sessions`). The
-//! installer follows such a link ONLY for paths the topology declares, and
+//! installer follows such a link ONLY for paths the profile declares, and
 //! only when the link still points inside `~/.omp/profiles/**`. Everything
 //! else — dangling links, links escaping `~/.omp/`, links retargeted after
 //! install — is rejected fail-closed before any mutation.
@@ -32,7 +32,7 @@ pub struct LinkIdentity {
     pub canonical: PathBuf,
 }
 
-/// Where mutations for one topology-declared agent-dir path must go.
+/// Where mutations for one profile-declared agent-dir path must go.
 ///
 /// Every operation is descriptor-anchored: the variant pins the root
 /// descriptor (`agent_root`/`profiles_root`) the resolved path lives
@@ -225,7 +225,7 @@ impl Roots {
                 anchored::StrictRoot::Pinned(pin) => Some(pin),
                 anchored::StrictRoot::Absent => None,
                 anchored::StrictRoot::Symlink => {
-                    return Err(CliError::Topology(format!(
+                    return Err(CliError::Profile(format!(
                         "refusing to continue: the agent directory '{}' is a symlink",
                         agent_dir.display()
                     )));
@@ -264,7 +264,7 @@ fn strict_agent_subdir(omp: &RootFd, display: &Path) -> Result<Option<RootFd>, C
         Ok(sub) => Ok(Some(sub)),
         Err(SubdirError::NotFound) => Ok(None),
         Err(SubdirError::Io(err)) if err.raw_os_error() == Some(libc::ELOOP) => {
-            Err(CliError::Topology(format!(
+            Err(CliError::Profile(format!(
                 "refusing to continue: '{}' is a symlink; only the ~/.omp \
                  directory itself may be replaced by a symlink",
                 display.display()
@@ -311,7 +311,7 @@ pub fn with_home_for_test<T>(home: &Path, f: impl FnOnce() -> T) -> T {
 /// or a configured root that is not pinned because it does not exist
 /// yet — is `Ok(None)`; nothing under a configured root is ever read
 /// through a path string. Only paths outside every configured root
-/// (read-only install inputs such as the topology repo's config) use
+/// (read-only install inputs such as the profile repo's config) use
 /// the lexical read, exactly as before this layer existed.
 pub fn read_pinned(roots: &Roots, target: &Path) -> Result<Option<Vec<u8>>, CliError> {
     if target.strip_prefix(&roots.agent_dir).is_ok() {
@@ -379,7 +379,7 @@ pub fn file_mode_pinned(roots: &Roots, rel: &str, target: &Path) -> io::Result<O
     }
 }
 
-/// Resolve one topology-declared agent-dir path.
+/// Resolve one profile-declared agent-dir path.
 ///
 /// `rel` must be a manifest-safe relative path (`fsx::safe_rel`). Without
 /// a symlink the result is the plain agent-dir path. The first symlinked
@@ -498,7 +498,7 @@ pub fn resolve_declared_at(
 
     // The link's lexical target must sit inside the real ~/.omp/profiles/
     // tree, in the supported `profiles/<profile>/agent/**` shape for the
-    // selected topology profile.
+    // selected profile.
     if !link_target.starts_with(&roots.profiles_dir) {
         return Err(CliError::Usage(format!(
             "refusing to install: '{}' is a symlink pointing to '{}' \

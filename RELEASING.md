@@ -8,8 +8,8 @@ installer verifies it. Read this before pushing a release tag.
 - Every release publishes `SHA256SUMS` (SHA-256 of every archive) plus a
   detached RSA/SHA-256 signature `SHA256SUMS.sig` over that file.
 - Only the **public** half of the release key is committed, at
-  `keys/omp-topology-release-public.pem`. The **private** key lives solely in
-  the GitHub Actions secret `OMP_TOPOLOGY_RELEASE_PRIVATE_KEY`. No private
+  `keys/omp-profile-release-public.pem`. The **private** key lives solely in
+  the GitHub Actions secret `OMP_PROFILE_RELEASE_PRIVATE_KEY`. No private
   key material may ever be committed.
 - There is no unsigned fallback: the release workflow aborts before
   publishing if the secret is missing/invalid or the signature does not
@@ -44,14 +44,14 @@ match the tag or the workflow fails.
 
 ## One-time setup: provision the release key
 
-The public key at `keys/omp-topology-release-public.pem` already exists in
+The public key at `keys/omp-profile-release-public.pem` already exists in
 the repository. To (re)create a keypair, for example when rotating:
 
 ```sh
 # Run locally; keep the private key out of the repository.
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out release-private-key.pem
-openssl rsa -in release-private-key.pem -pubout -out keys/omp-topology-release-public.pem
-gh secret set OMP_TOPOLOGY_RELEASE_PRIVATE_KEY < release-private-key.pem
+openssl rsa -in release-private-key.pem -pubout -out keys/omp-profile-release-public.pem
+gh secret set OMP_PROFILE_RELEASE_PRIVATE_KEY < release-private-key.pem
 shred -u release-private-key.pem   # or: rm -P release-private-key.pem
 ```
 
@@ -59,7 +59,7 @@ shred -u release-private-key.pem   # or: rm -P release-private-key.pem
 `scripts/install-release.sh`**: replace the PEM block between
 `-----BEGIN PUBLIC KEY-----` and `-----END PUBLIC KEY-----` in that script
 with the exact contents of the newly committed
-`keys/omp-topology-release-public.pem`. The release job compares the two and
+`keys/omp-profile-release-public.pem`. The release job compares the two and
 aborts before publishing if they drift apart, but updating both in the same
 commit avoids a broken installer between the key rotation and the next
 release.
@@ -77,8 +77,8 @@ anything is published.
    else):
 
    ```sh
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.4.0
+   git push origin v0.4.0
    ```
 
 3. The `Release` workflow (`.github/workflows/release.yml`) builds all three
@@ -90,7 +90,7 @@ anything is published.
 ## Installing from a release
 
 The bootstrap installer needs **no sudo** and installs into `~/.local/bin`
-(override with `--bin-dir` or `$OMP_TOPOLOGY_BIN_DIR`):
+(override with `--bin-dir` or `$OMP_PROFILE_BIN_DIR`):
 
 ```sh
 # Latest release:
@@ -125,7 +125,7 @@ Re-running it is safe and updates in place.
 
 ```sh
 # 1. Verify the checksum manifest against the committed public key.
-openssl dgst -sha256 -verify keys/omp-topology-release-public.pem \
+openssl dgst -sha256 -verify keys/omp-profile-release-public.pem \
     -signature SHA256SUMS.sig SHA256SUMS
 
 # 2. Verify an archive against the manifest.

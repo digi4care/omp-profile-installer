@@ -2,11 +2,11 @@
 //!
 //! Subcommands:
 //!
-//! * `list` — list installable topologies from an explicit `--source`.
-//! * `install` — merge a topology into an OMP agent directory and register
-//!   the install under a stable install ID.
-//! * `remove` — remove a topology, restoring prior config values, and
-//!   reconcile the install registry.
+//! * `list` — list installable profile packages from an explicit `--source`.
+//! * `install` — merge a profile package into an OMP agent directory and
+//!   register the install under a stable install ID.
+//! * `remove` — remove a profile package, restoring prior config values,
+//!   and reconcile the install registry.
 //! * `profiles list` — filesystem discovery of OMP profiles and
 //!   registry-managed installs (never creates profiles).
 //! * `status` — read-only status of a managed install ID or explicit target.
@@ -36,6 +36,7 @@ mod doctor;
 mod error;
 mod fsx;
 mod install;
+mod profile;
 mod profiles;
 mod registry;
 mod remove;
@@ -44,7 +45,6 @@ mod source;
 mod state;
 mod status;
 mod symlinks;
-mod topology;
 mod update;
 mod value;
 mod yamlwork;
@@ -58,15 +58,20 @@ use serde_json::{Value as Json, json};
 
 use crate::error::CliError;
 use crate::registry::{InstallState, RegistryEntry, SourceSpec};
-use crate::source::{SourceCheckout, TopologySource};
+use crate::source::{ProfileSource, SourceCheckout};
 
 /// GitHub cache checkouts retained per source beyond those still
 /// referenced by the registry (the same bound `update.rs` uses).
 const CACHE_KEEP_UNREFERENCED: usize = 10;
 
-/// Install and manage OMP topology profiles.
+/// Install and manage OMP profile packages.
 #[derive(Parser)]
-#[command(name = "omp-profile", version, about, long_about = None)]
+#[command(
+    name = "omp-profile",
+    version,
+    about = "Install and manage OMP profile packages",
+    long_about = None
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -74,13 +79,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List installable topologies
+    /// List installable profile packages
     List(ListArgs),
-    /// Install a topology into an OMP agent dir and register the install
+    /// Install a profile package into an OMP agent dir and register the install
     Install(InstallArgs),
-    /// Remove a topology, restoring prior config values
+    /// Remove a profile package, restoring prior config values
     Remove(RemoveArgs),
-    /// List OMP profiles and registry-managed installs
+    /// List OMP target profiles and registry-managed installs
     Profiles(ProfilesArgs),
     /// Show status of a managed install ID or explicit target
     Status(StatusArgs),
@@ -88,7 +93,7 @@ enum Command {
     Update(UpdateArgs),
     /// Update this CLI from a signed GitHub Release
     SelfUpdate(SelfUpdateArgs),
-    /// Diagnose local OMP profiles and topology installer state
+    /// Diagnose local OMP target profiles and installer state
     Doctor(DoctorArgs),
     /// Generate shell completion scripts
     Completions(CompletionsArgs),
@@ -98,8 +103,8 @@ enum Command {
 
 #[derive(Args)]
 struct ListArgs {
-    /// Topology source: 'github:OWNER/REPO' or a local path containing
-    /// a root topology.yml package or legacy topologies/ catalog
+    /// Profile source: 'github:OWNER/REPO' or a local path containing
+    /// a root config.yml package or a profiles/ catalog
     #[arg(long, required = true)]
     source: Option<String>,
     /// Git ref (branch, tag, or full 40-hex SHA) for a GitHub source;
@@ -113,50 +118,52 @@ struct ListArgs {
 
 #[derive(Args)]
 struct InstallArgs {
-    /// Topology name
+    /// Profile package name
     #[arg(short, long)]
-    topology: String,
-    /// Topology source: 'github:OWNER/REPO' or a local path containing
-    /// a root topology.yml package or legacy topologies/ catalog
+    profile: String,
+    /// Profile source: 'github:OWNER/REPO' or a local path containing
+    /// a root config.yml package or a profiles/ catalog
     #[arg(long, required = true)]
     source: Option<String>,
     /// Git ref for a GitHub source; requires --source
     #[arg(long = "ref", requires = "source")]
     reference: Option<String>,
-    /// OMP profile to install into (mutually exclusive with --agent-dir)
+    /// OMP target profile to install into (mutually exclusive with --agent-dir)
     #[arg(long, conflicts_with = "agent_dir")]
-    profile: Option<String>,
-    /// Target agent directory (default: 'omp config path' for the profile)
+    target_profile: Option<String>,
+    /// Target agent directory (default: 'omp config path' for the target profile)
     #[arg(long)]
     agent_dir: Option<String>,
-    /// Stable install ID for this install (default: the profile name, or
+    /// Stable install ID for this install (default: the target profile name, or
     /// the lowercased basename of the agent directory). The install ID is
-    /// the registry key only: it never selects a profile, agent
+    /// the registry key only: it never selects a target profile, agent
     /// directory, or PATH executable.
     #[arg(long = "install-id")]
     install_id: Option<String>,
-    /// OMP shell shortcut to create in the shell configuration
-    /// (requires --profile). The shell alias is independent of the
-    /// registry install ID and never influences install selection.
-    #[arg(long, requires = "profile", conflicts_with = "agent_dir")]
+    /// Name of the OMP-managed executable alias wrapper to create
+    /// (requires --target-profile). It is independent of the registry
+    /// install ID and never influences install selection.
+    #[arg(long, requires = "target_profile", conflicts_with = "agent_dir")]
     alias: Option<String>,
     /// Explicit skills root: only skills/* install there
     #[arg(long)]
     skills_dir: Option<String>,
-    /// Merge the topology config into the active config.yml, preserving
-    /// profile values (this command only; never remembered)
+    /// Merge the profile package config into the active config.yml, preserving
+    /// target-profile values (this command only; never remembered)
     #[arg(long, conflicts_with = "config_replace")]
     config_merge: bool,
-    /// Replace the active config.yml with the topology config, keeping a
+    /// Replace the active config.yml with the profile package config, keeping a
     /// backup for remove (this command only; never remembered)
     #[arg(long)]
     config_replace: bool,
-    /// Merge precedence when the profile and topology set the same key:
-    /// profile (default) or topology; requires --config-merge
+    /// Merge precedence when the target profile and profile package set the
+    /// same key: target-profile (default) or profile (the profile package
+    /// wins); requires --config-merge
     #[arg(long, value_name = "WHEN", requires = "config_merge")]
     config_precedence: Option<String>,
-    /// Require the resolved topology's declared version to match exactly;
-    /// never a range, and never compared against the recorded version.
+    /// Require the selected profile package's declared manifest version to
+    /// match exactly; never a range, and never compared against the recorded
+    /// version.
     /// Parsed as strict SemVer, so an invalid value is rejected before
     /// any source resolution or state/target access.
     #[arg(long, value_name = "VERSION", value_parser = parse_semver)]
@@ -171,17 +178,17 @@ struct InstallArgs {
 
 #[derive(Args)]
 struct RemoveArgs {
-    /// Topology name; required without --install-id and must match the
-    /// install ID's recorded topology
+    /// Profile package name; required without --install-id and must match
+    /// the install ID's recorded profile
     #[arg(short, long)]
-    topology: Option<String>,
-    /// Install ID selecting the target and topology; mutually exclusive
-    /// with --profile and --agent-dir
+    profile: Option<String>,
+    /// Install ID selecting the target and profile; mutually exclusive
+    /// with --target-profile and --agent-dir
     #[arg(long = "install-id")]
     install_id: Option<String>,
     /// Target profile (default: the ambient profile)
     #[arg(long)]
-    profile: Option<String>,
+    target_profile: Option<String>,
     /// Target agent directory
     #[arg(long)]
     agent_dir: Option<String>,
@@ -217,13 +224,13 @@ struct ProfilesListArgs {
 
 #[derive(Args)]
 struct StatusArgs {
-    /// Install ID to report on; mutually exclusive with --profile and
-    /// --agent-dir
+    /// Install ID to report on; mutually exclusive with --target-profile
+    /// and --agent-dir
     #[arg(long = "install-id")]
     install_id: Option<String>,
-    /// Report on this profile's agent directory
+    /// Report on this target profile's agent directory
     #[arg(long)]
-    profile: Option<String>,
+    target_profile: Option<String>,
     /// Report on this agent directory
     #[arg(long)]
     agent_dir: Option<String>,
@@ -245,22 +252,24 @@ struct UpdateArgs {
     /// a successful update
     #[arg(long)]
     source: Option<String>,
-    /// Require the resolved topology's declared version to match exactly;
-    /// never a range, and never compared against the recorded version.
+    /// Require the selected profile package's declared manifest version to
+    /// match exactly; never a range, and never compared against the recorded
+    /// version.
     /// Parsed as strict SemVer, so an invalid value is rejected before
     /// any source resolution or state access.
     #[arg(long, value_name = "VERSION", value_parser = parse_semver)]
     version: Option<semver::Version>,
-    /// Merge the topology config into the active config.yml for this
+    /// Merge the profile package config into the active config.yml for this
     /// update only (never remembered)
     #[arg(long, conflicts_with = "config_replace")]
     config_merge: bool,
-    /// Replace the active config.yml with the topology config for this
+    /// Replace the active config.yml with the profile package config for this
     /// update only (never remembered)
     #[arg(long)]
     config_replace: bool,
-    /// Merge precedence when the profile and topology set the same key:
-    /// profile (default) or topology; requires --config-merge
+    /// Merge precedence when the target profile and profile package set the
+    /// same key: target-profile (default) or profile (the profile package
+    /// wins); requires --config-merge
     #[arg(long, value_name = "WHEN", requires = "config_merge")]
     config_precedence: Option<String>,
     /// Plan only: ephemeral checkout, no registry/cache/target writes
@@ -286,22 +295,22 @@ struct SelfUpdateArgs {
 
 #[derive(Args)]
 struct DoctorArgs {
-    /// Diagnose one registered install ID (mutually exclusive with profile and agent directory)
+    /// Diagnose one registered install ID (mutually exclusive with target profile and agent directory)
     #[arg(
         long = "install-id",
-        conflicts_with_all = ["profile", "agent_dir"],
+        conflicts_with_all = ["target_profile", "agent_dir"],
         add = clap_complete::engine::ArgValueCompleter::new(completions::complete_install_ids)
     )]
     install_id: Option<String>,
-    /// Diagnose one OMP profile (mutually exclusive with install ID and agent directory)
+    /// Diagnose one OMP target profile (mutually exclusive with install ID and agent directory)
     #[arg(
         long,
         conflicts_with_all = ["install_id", "agent_dir"],
         add = clap_complete::engine::ArgValueCompleter::new(completions::complete_profiles)
     )]
-    profile: Option<String>,
+    target_profile: Option<String>,
     /// Diagnose one explicit agent directory
-    #[arg(long, conflicts_with_all = ["install_id", "profile"], value_hint = clap::ValueHint::DirPath)]
+    #[arg(long, conflicts_with_all = ["install_id", "target_profile"], value_hint = clap::ValueHint::DirPath)]
     agent_dir: Option<String>,
     /// Emit exactly one JSON document on stdout
     #[arg(long)]
@@ -349,7 +358,7 @@ fn cmd_doctor(args: &DoctorArgs) -> Result<i32, CliError> {
     let anchor = state_anchor()?;
     doctor::run(
         args.install_id.as_deref(),
-        args.profile.as_deref(),
+        args.target_profile.as_deref(),
         args.agent_dir.as_deref(),
         args.json,
         &anchor,
@@ -384,7 +393,7 @@ fn config_mode_from_flags(
             Some(text) => text
                 .parse::<config_mode::MergePrecedence>()
                 .map_err(CliError::Usage)?,
-            None => config_mode::MergePrecedence::Profile,
+            None => config_mode::MergePrecedence::TargetProfile,
         };
         return Ok(config_mode::ConfigMode::Merge { precedence });
     }
@@ -424,14 +433,14 @@ fn state_anchor_from_executable(exe: &Path) -> Result<PathBuf, CliError> {
     Ok(parent.to_path_buf())
 }
 
-/// A topology source for a command. Explicit checkouts stay alive in this
+/// A profile source for a command. Explicit checkouts stay alive in this
 /// value until the command returns (ephemeral staging is removed on drop).
 enum ResolvedSource {
     Explicit(SourceCheckout),
 }
 
 impl ResolvedSource {
-    /// Root directory handed to `topology::list_topologies` / `install::run`.
+    /// Root directory handed to `profile::list_profiles` / `install::run`.
     fn tree_root(&self) -> &Path {
         match self {
             ResolvedSource::Explicit(checkout) => &checkout.root,
@@ -442,11 +451,11 @@ impl ResolvedSource {
     fn source_spec(&self) -> SourceSpec {
         match self {
             ResolvedSource::Explicit(checkout) => match &checkout.source {
-                TopologySource::GitHub { owner, repo } => SourceSpec::GitHub {
+                ProfileSource::GitHub { owner, repo } => SourceSpec::GitHub {
                     owner: owner.clone(),
                     repo: repo.clone(),
                 },
-                TopologySource::Local { path } => SourceSpec::Local { path: path.clone() },
+                ProfileSource::Local { path } => SourceSpec::Local { path: path.clone() },
             },
         }
     }
@@ -461,17 +470,17 @@ impl ResolvedSource {
 
 /// Map the registry's recorded source spec onto the resolver's source type;
 /// both are the same `github:`/local pair of shapes.
-fn topology_source(spec: &SourceSpec) -> TopologySource {
+fn profile_source(spec: &SourceSpec) -> ProfileSource {
     match spec {
-        SourceSpec::GitHub { owner, repo } => TopologySource::GitHub {
+        SourceSpec::GitHub { owner, repo } => ProfileSource::GitHub {
             owner: owner.clone(),
             repo: repo.clone(),
         },
-        SourceSpec::Local { path } => TopologySource::Local { path: path.clone() },
+        SourceSpec::Local { path } => ProfileSource::Local { path: path.clone() },
     }
 }
 
-/// Resolve the explicitly selected topology source.
+/// Resolve the explicitly selected profile source.
 fn resolve_source(
     source: &Option<String>,
     reference: Option<&str>,
@@ -545,7 +554,7 @@ fn registry_commit_failed(
 /// The default install ID: the profile name, or the lowercased basename
 /// of the agent directory for explicit/ambient agent-dir targets.
 fn default_install_id(target: &profiles::ResolvedTarget) -> Result<String, CliError> {
-    if let Some(profile) = &target.profile {
+    if let Some(profile) = &target.target_profile {
         // Registry install IDs accept only the lowercase slug grammar.
         return Ok(profile.to_ascii_lowercase());
     }
@@ -591,19 +600,19 @@ fn manifest_slot_for(
 fn cmd_list(args: &ListArgs) -> Result<i32, CliError> {
     // An explicit source is resolved ephemerally: no persistent cache.
     let resolved = resolve_source(&args.source, args.reference.as_deref(), None)?;
-    let topologies = topology::list_topologies(resolved.tree_root())?;
+    let profiles = profile::list_profiles(resolved.tree_root())?;
     if args.json {
-        let topologies = Json::Array(
-            topologies
+        let profiles = Json::Array(
+            profiles
                 .iter()
                 .map(|(name, version, description)| {
                     json!({ "name": name, "version": version, "description": description })
                 })
                 .collect(),
         );
-        print_json(&json!({ "command": "list", "topologies": topologies }))?;
+        print_json(&json!({ "command": "list", "profiles": profiles }))?;
     } else {
-        for (name, version, description) in &topologies {
+        for (name, version, description) in &profiles {
             println!("{name} {version}");
             if !description.is_empty() {
                 println!("    {description}");
@@ -666,7 +675,7 @@ fn prune_install_source(
     };
     if let Err(exc) = source::prune_cache(
         &cache_root,
-        &topology_source(source),
+        &profile_source(source),
         &referenced,
         keep_unreferenced,
     ) {
@@ -738,7 +747,7 @@ fn path_executable_collision(_alias: &str) -> Option<PathBuf> {
     None
 }
 
-/// The refusal for a requested shell alias whose name is already an
+/// The refusal for a requested OMP alias wrapper whose name is already an
 /// executable on PATH.
 fn path_collision_error(alias: &str, colliding: &Path) -> CliError {
     CliError::Usage(format!(
@@ -752,16 +761,16 @@ fn path_collision_error(alias: &str, colliding: &Path) -> CliError {
 /// diagnostic names an owner: the collision error carries the install IDs
 /// recorded as owning the colliding files, and the guidance names the
 /// first listed owner whose registry entry targets the same agent
-/// directory under a different topology. It is a no-op for every other
-/// error — unrelated usage failures (symlinked skills roots, config
+/// directory under a different profile package. It is a no-op for every
+/// other error — unrelated usage failures (symlinked skills roots, config
 /// refusals) and unowned collisions pass through untouched — and when
 /// no listed owner is registered at the target under a different
-/// topology.
-fn cross_topology_guidance(
+/// profile.
+fn cross_profile_guidance(
     exc: CliError,
     registry_doc: &registry::Registry,
     install_id: &str,
-    topology: &str,
+    profile: &str,
     agent_dir: &Path,
 ) -> CliError {
     let (message, owners) = match exc {
@@ -771,13 +780,13 @@ fn cross_topology_guidance(
     // The owners come from the collision diagnostics themselves, so the
     // guidance can never name an install ID that owns none of the
     // colliding files. An owner whose registration changed (different
-    // target, or the same topology the user requested) is not a recovery
-    // anchor.
+    // target, or the same profile package the user requested) is not a
+    // recovery anchor.
     let owner = owners.iter().find_map(|owner_install_id| {
         let entry = registry_doc.get(owner_install_id)?;
         (owner_install_id.as_str() != install_id
             && entry.agent_dir == agent_dir
-            && entry.topology != topology)
+            && entry.profile != profile)
             .then_some((owner_install_id, entry))
     });
     let Some((owner_install_id, owner_entry)) = owner else {
@@ -785,19 +794,19 @@ fn cross_topology_guidance(
     };
     CliError::Usage(format!(
         "{message}\n\
-         guidance: '{owner_topology}' is already installed at {target} \
-         under install ID '{owner_install_id}'; the requested topology is \
-         '{topology}'.\n\
-         - To keep both topologies, install '{topology}' into a \
-         separate target instead: pass --profile {topology} (or \
+         guidance: '{owner_profile}' is already installed at {target} \
+         under install ID '{owner_install_id}'; the requested profile is \
+         '{profile}'.\n\
+         - To keep both profiles, install '{profile}' into a \
+         separate target instead: pass --target-profile {profile} (or \
          --agent-dir PATH) so the two installs do not share files.\n\
-         - To update the existing '{owner_topology}' installation, \
+         - To update the existing '{owner_profile}' installation, \
          run: omp-profile update --install-id {owner_install_id}. This \
-         keeps '{owner_topology}'; it does not install '{topology}'.",
-        owner_topology = owner_entry.topology,
+         keeps '{owner_profile}'; it does not install '{profile}'.",
+        owner_profile = owner_entry.profile,
         target = agent_dir.display(),
         owner_install_id = owner_install_id,
-        topology = topology,
+        profile = profile,
     ))
 }
 
@@ -807,7 +816,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // `omp --profile NAME config path` can create a missing profile dir.
     if let Some(install_id) = args.install_id.as_deref() {
         registry::validate_alias(install_id)?;
-    } else if let Some(profile) = args.profile.as_deref() {
+    } else if let Some(profile) = args.target_profile.as_deref() {
         registry::validate_alias(&profile.to_ascii_lowercase())?;
     }
     let registry_doc = registry::load_registry(&anchor)?;
@@ -816,21 +825,21 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // read-only, so its target resolution must not create a missing
     // profile directory the way `omp --profile NAME config path` does.
     let target_opts = profiles::TargetOptions {
-        profile: args.profile.as_deref(),
+        target_profile: args.target_profile.as_deref(),
         agent_dir: args.agent_dir.as_deref(),
     };
-    // The requested shell alias must not collide with an executable
+    // The requested OMP alias wrapper must not collide with an executable
     // already on PATH: refuse before source resolution, cache creation,
     // or any state or target mutation. The registry install ID is never
-    // PATH-preflighted; only the executable name the shell alias would
-    // shadow is checked. The single allowed collision is a
-    // same-install-ID, same-target, same-topology upsert reusing its own
-    // shell alias: the executable on PATH is the launcher that install
-    // created, so the reinstall must not refuse itself. --alias requires
-    // --profile, so the candidate install ID is derivable without
-    // resolving the target, and a registry miss or topology mismatch
+    // PATH-preflighted; only the requested wrapper name is checked.
+    // The single allowed collision is a same-install-ID, same-target,
+    // same-profile upsert reusing its own alias wrapper: the executable
+    // on PATH is the launcher created by install, so the reinstall must
+    // not refuse itself. --alias requires
+    // --target-profile, so the candidate install ID is derivable without
+    // resolving the target, and a registry miss or profile mismatch
     // refuses without invoking omp at all; only a registered
-    // same-topology candidate probes the target, and the probe is the
+    // same-profile candidate probes the target, and the probe is the
     // read-only resolution — never the mutating `omp --profile NAME
     // config path` — so every refusal here stays side-effect free. A dry
     // run reuses the probed target instead of resolving twice.
@@ -841,7 +850,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         let candidate_install_id = match &args.install_id {
             Some(install_id) => Some(install_id.clone()),
             None => args
-                .profile
+                .target_profile
                 .as_deref()
                 .map(|profile| profile.to_ascii_lowercase()),
         };
@@ -849,7 +858,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             .as_deref()
             .and_then(|install_id| registry_doc.get(install_id))
         {
-            Some(existing) if existing.topology == args.topology => {
+            Some(existing) if existing.profile == args.profile => {
                 let probe = profiles::resolve_target_read_only(&target_opts)?;
                 if probe.agent_dir == existing.agent_dir {
                     alias_probe = Some(probe);
@@ -885,27 +894,31 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // never shared between installs.
     registry::validate_alias(&install_id)?;
     if let Some(existing) = registry_doc.get(&install_id)
-        && (existing.agent_dir != target.agent_dir || existing.topology != args.topology)
+        && (existing.agent_dir != target.agent_dir || existing.profile != args.profile)
     {
         return Err(CliError::Usage(format!(
             "install ID '{install_id}' is already registered for '{}' in {}; it \
              cannot be reused for '{}' in {}. To update the existing \
-             install, rerun install with its registered topology and \
+             install, rerun install with its registered profile and \
              target; otherwise choose another --install-id",
-            existing.topology,
+            existing.profile,
             existing.agent_dir.display(),
-            args.topology,
+            args.profile,
             target.agent_dir.display()
         )));
     }
     let manifest_slot = manifest_slot_for(&registry_doc, &install_id, &target.agent_dir);
 
     // Real installs from an explicit source cache persistently; dry runs
-    // clone into a temporary directory that SourceCheckout removes on drop.
+    // clone into a temporary directory that SourceCheckout removes on
+    // drop. Migrating here roots the persistent cache in the current
+    // namespace before any lock-triggered legacy migration, so a legacy
+    // `omp-topology` root cannot strand the checkout path beneath it.
+    // Dry runs take the None branch and never migrate.
     let cache_root = if args.dry_run {
         None
     } else {
-        Some(state::state_root(&anchor)?.join("sources"))
+        Some(state::migrate_state_root(&anchor)?.join("sources"))
     };
     let resolved = resolve_source(
         &args.source,
@@ -919,8 +932,8 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // and leave an unregistered install behind.
     let source_spec = resolved.source_spec();
     let overlay_digest = if matches!(source_spec, SourceSpec::Local { .. }) {
-        let topology_dir = topology::find_topology(resolved.tree_root(), &args.topology, true)?;
-        Some(source::overlay_digest(&topology_dir)?)
+        let profile_dir = profile::find_profile(resolved.tree_root(), &args.profile, true)?;
+        Some(source::overlay_digest(&profile_dir)?)
     } else {
         None
     };
@@ -940,7 +953,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // check under the lock before mutating, so a config edited in
     // between still fails closed.
     if let Err(exc) =
-        install::preflight_config_types(resolved.tree_root(), &args.topology, Some(&agent_dir_text))
+        install::preflight_config_types(resolved.tree_root(), &args.profile, Some(&agent_dir_text))
     {
         // Same cache bounding as the `install::run` error path below: a
         // GitHub checkout may already be persistent in the source cache.
@@ -955,13 +968,13 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         preserve_lines(args.json, &out);
         return Err(exc);
     }
-    // Refuse unsupported symlink topology on the install targets before
+    // Refuse unsupported symlink shapes on the install targets before
     // taking the registry lock, for the same no-side-effects reason as
     // the config preflight above. `install::run` re-resolves the links
     // under the lock before mutating.
     if let Err(exc) = install::preflight_target_links(
         resolved.tree_root(),
-        &args.topology,
+        &args.profile,
         Some(&agent_dir_text),
         args.skills_dir.as_deref(),
         &anchor,
@@ -976,11 +989,11 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             &mut out,
         );
         preserve_lines(args.json, &out);
-        return Err(cross_topology_guidance(
+        return Err(cross_profile_guidance(
             exc,
             &registry_doc,
             &install_id,
-            &args.topology,
+            &args.profile,
             &target.agent_dir,
         ));
     }
@@ -989,12 +1002,12 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // state home, and a refused install must leave no side effects
     // behind. `install::run` repeats this check under the lock before
     // mutating, so a source edited in between still fails closed.
-    let topology_dir = topology::find_topology(resolved.tree_root(), &args.topology, true)?;
-    let topology_meta = topology::topology_metadata(&topology_dir)?;
+    let profile_dir = profile::find_profile(resolved.tree_root(), &args.profile, true)?;
+    let profile_meta = profile::profile_metadata(&profile_dir)?;
     if let Err(exc) = install::validate_declared_version(
-        &args.topology,
-        &topology_dir.join("topology.yml"),
-        &topology::meta_version(&topology_meta),
+        &args.profile,
+        &profile_dir.join("config.yml"),
+        &profile::meta_version(&profile_meta),
         args.version.as_ref(),
     ) {
         let mut out = Vec::new();
@@ -1026,16 +1039,16 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let (locked_doc, manifest_slot, manifest_path) = if _lock.is_some() {
         let locked_doc = registry::load_registry(&anchor)?;
         if let Some(existing) = locked_doc.get(&install_id)
-            && (existing.agent_dir != target.agent_dir || existing.topology != args.topology)
+            && (existing.agent_dir != target.agent_dir || existing.profile != args.profile)
         {
             let exc = CliError::Usage(format!(
                 "install ID '{install_id}' is already registered for '{}' in {}; it \
                  cannot be reused for '{}' in {}. To update the existing \
-                 install, rerun install with its registered topology and \
+                 install, rerun install with its registered profile and \
                  target; otherwise choose another --install-id",
-                existing.topology,
+                existing.profile,
                 existing.agent_dir.display(),
-                args.topology,
+                args.profile,
                 target.agent_dir.display()
             ));
             let mut out = Vec::new();
@@ -1058,8 +1071,8 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let mut out = Vec::new();
     let code = match install::run(
         &install::InstallOptions {
-            topology: &args.topology,
-            topology_root: resolved.tree_root(),
+            profile: &args.profile,
+            profile_root: resolved.tree_root(),
             state_anchor: &anchor,
             agent_dir: Some(&agent_dir_text),
             skills_dir: args.skills_dir.as_deref(),
@@ -1088,11 +1101,11 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             // target changed in between still fails closed here; enrich
             // that race refusal with recovery guidance resolved against
             // the locked registry snapshot the install ran against.
-            return Err(cross_topology_guidance(
+            return Err(cross_profile_guidance(
                 exc,
                 locked_doc.as_ref().unwrap_or(&registry_doc),
                 &install_id,
-                &args.topology,
+                &args.profile,
                 &target.agent_dir,
             ));
         }
@@ -1112,17 +1125,17 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     if args.dry_run {
         out.push(format!(
             "dry-run: would install '{}' into {} as install ID '{install_id}'",
-            args.topology,
+            args.profile,
             target.agent_dir.display()
         ));
-        // The shell alias is handed to the real omp only on a real
-        // install; the dry-run plan reports it without invoking omp or
-        // touching any shell configuration.
-        if let Some(profile) = args.profile.as_deref()
+        // OMP alias creation is delegated only on a real install. The
+        // dry-run reports that delegation without invoking OMP or
+        // mutating the filesystem.
+        if let Some(profile) = args.target_profile.as_deref()
             && let Some(shell_alias) = args.alias.as_deref()
         {
             out.push(format!(
-                "Would create OMP shell alias '{shell_alias}' for profile '{profile}'"
+                "Would ask OMP to create the alias wrapper '{shell_alias}' for OMP target profile '{profile}'"
             ));
         }
         return finish("install", args.json, out, 0);
@@ -1135,8 +1148,8 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // `registry_commit_failed`.
     let mut entry = RegistryEntry::new(
         target.agent_dir.clone(),
-        target.profile.clone(),
-        args.topology.clone(),
+        target.target_profile.clone(),
+        args.profile.clone(),
         source_spec,
         args.reference.clone(),
         resolved.commit().map(str::to_string),
@@ -1147,7 +1160,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // Re-registering an unchanged managed target must not churn installer
     // state: the entry inserted below starts as a fresh stamp, but the
     // original registration time survives when the install ID already maps
-    // to this same agent directory and topology, so an unchanged reinstall
+    // to this same agent directory and profile, so an unchanged reinstall
     // serializes identical registry bytes (the state snapshot the installer
     // keeps is byte-compared across reinstalls).
     let mut entry_for_merge = entry.clone();
@@ -1162,11 +1175,11 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         let mut doc = registry::load_registry(&anchor)?;
         let old_source = doc.get(&install_id).map(|existing| existing.source.clone());
         if let Some(existing) = doc.get(&install_id) {
-            if existing.agent_dir != target.agent_dir || existing.topology != args.topology {
+            if existing.agent_dir != target.agent_dir || existing.profile != args.profile {
                 return Err(CliError::Registry(format!(
                     "install ID '{install_id}' changed concurrently (now '{}' \
                      in {}); refusing to overwrite it",
-                    existing.topology,
+                    existing.profile,
                     existing.agent_dir.display()
                 )));
             }
@@ -1193,9 +1206,9 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             prune_install_source(&anchor, &entry.source, &retain, &mut out);
         }
         let recovery = format!(
-            "re-run 'install -t {} --agent-dir {}' once the registry is \
+            "re-run 'install --profile {} --agent-dir {}' once the registry is \
              writable; the reinstall is recorded as an upsert",
-            args.topology,
+            args.profile,
             target.agent_dir.display()
         );
         return Err(registry_commit_failed(
@@ -1205,27 +1218,28 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
 
     out.push(format!(
         "recorded install ID '{install_id}' for '{}' in {}",
-        args.topology,
+        args.profile,
         target.agent_dir.display()
     ));
 
     // Bounded cache cleanup after the registry mutation, per GitHub
     // source involved in the install, retaining every commit still
     // referenced by the post-insert registry. Run this before optional
-    // shell-alias delegation so an OMP alias failure cannot skip cleanup;
+    // OMP alias-wrapper delegation so an OMP alias failure cannot skip cleanup;
     // a prune failure is a warning, never an install failure.
     for source in sources_to_prune {
         prune_install_source(&anchor, &source, &BTreeSet::new(), &mut out);
     }
 
-    // The topology is installed and the registry commit succeeded, so
-    // the shell alias is handed to the real omp — it owns its own rc-file
-    // syntax, which this installer never writes. Only an explicit
-    // --profile together with an explicit --alias delegates: the shell
-    // alias is independent of the registry install ID, and installs
-    // without --alias keep their registry-only semantics. Unreachable on
-    // dry runs, which returned before the registry commit above.
-    if let Some(profile) = args.profile.as_deref()
+    // The profile package is installed and the registry commit succeeded,
+    // so alias creation is handed to the real OMP, which owns its
+    // executable-wrapper behavior. This installer does not write shell
+    // configuration. Only an explicit --target-profile together with an
+    // explicit --alias delegates: the OMP alias wrapper is independent of
+    // the registry install ID, and installs without --alias keep their
+    // registry-only semantics. Unreachable on dry runs, which returned
+    // before the registry commit above.
+    if let Some(profile) = args.target_profile.as_deref()
         && let Some(shell_alias) = args.alias.as_deref()
         && let Err(exc) = profiles::create_profile_alias(profile, shell_alias)
     {
@@ -1237,9 +1251,9 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         return Err(CliError::Usage(format!(
             "installed '{}' into {} as install ID '{install_id}' and recorded it \
              in the registry, but the shell alias could not be created: {exc}\n\
-             the topology install is complete; recover by running \
+             the profile install is complete; recover by running \
              'omp --profile {profile} --alias {shell_alias}' manually",
-            args.topology,
+            args.profile,
             target.agent_dir.display(),
         )));
     }
@@ -1249,17 +1263,17 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
 
 fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
     let anchor = state_anchor()?;
-    if args.install_id.is_some() && (args.profile.is_some() || args.agent_dir.is_some()) {
+    if args.install_id.is_some() && (args.target_profile.is_some() || args.agent_dir.is_some()) {
         return Err(CliError::Usage(
-            "--install-id cannot be combined with --profile or --agent-dir: \
-             the install ID already selects the target and topology"
+            "--install-id cannot be combined with --target-profile or --agent-dir: \
+             the install ID already selects the target and profile"
                 .to_string(),
         ));
     }
 
     // Read-only registry lookup to select the removal target.
     let registry_doc = registry::load_registry(&anchor)?;
-    let (topology, agent_dir, matching_install_ids): (String, PathBuf, Vec<String>) =
+    let (profile, agent_dir, matching_install_ids): (String, PathBuf, Vec<String>) =
         if let Some(install_id) = &args.install_id {
             let entry = registry_doc.get(install_id).ok_or_else(|| {
                 CliError::Usage(format!(
@@ -1269,25 +1283,25 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
                         .unwrap_or_else(|_| "the state root".to_string())
                 ))
             })?;
-            if let Some(topology) = &args.topology
-                && topology != &entry.topology
+            if let Some(profile) = &args.profile
+                && profile != &entry.profile
             {
                 return Err(CliError::Usage(format!(
-                    "topology '{topology}' does not match install ID \
-                     '{install_id}' (installed topology '{}'); pass -t {} or \
+                    "profile '{profile}' does not match install ID \
+                     '{install_id}' (installed profile '{}'); pass --profile {} or \
                      drop --install-id",
-                    entry.topology, entry.topology
+                    entry.profile, entry.profile
                 )));
             }
             (
-                entry.topology.clone(),
+                entry.profile.clone(),
                 entry.agent_dir.clone(),
                 vec![install_id.clone()],
             )
         } else {
-            let Some(topology) = &args.topology else {
+            let Some(profile) = &args.profile else {
                 return Err(CliError::Usage(
-                    "remove needs a topology: pass -t NAME, or select an \
+                    "remove needs a profile: pass --profile NAME, or select an \
                      install with --install-id NAME"
                         .to_string(),
                 ));
@@ -1296,7 +1310,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
             // create a missing profile directory the way `omp --profile
             // NAME config path` does.
             let target_opts = profiles::TargetOptions {
-                profile: args.profile.as_deref(),
+                target_profile: args.target_profile.as_deref(),
                 agent_dir: args.agent_dir.as_deref(),
             };
             let target = if args.dry_run {
@@ -1309,11 +1323,11 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
                 .aliases
                 .iter()
                 .filter(|(_, entry)| {
-                    entry.agent_dir == target.agent_dir && entry.topology == *topology
+                    entry.agent_dir == target.agent_dir && entry.profile == *profile
                 })
                 .map(|(install_id, _)| install_id.clone())
                 .collect();
-            (topology.clone(), target.agent_dir.clone(), matching)
+            (profile.clone(), target.agent_dir.clone(), matching)
         };
 
     // Resolve which ownership manifest this removal operates on: an
@@ -1350,8 +1364,8 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
             }
             _ => {
                 return Err(CliError::Usage(format!(
-                    "multiple install IDs ({}) target {} for topology \
-                         '{topology}'; pass --install-id NAME to select one",
+                    "multiple install IDs ({}) target {} for profile package \
+                         '{profile}'; pass --install-id NAME to select one",
                     matching_install_ids.join(", "),
                     agent_dir.display()
                 )));
@@ -1392,7 +1406,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
                     &matching_install_ids,
                     false,
                     RemovalScope {
-                        topology: &topology,
+                        profile: &profile,
                         agent_dir: &agent_dir,
                         manifest_path: &manifest_path,
                     },
@@ -1420,7 +1434,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
     let mut out = Vec::new();
     let code = match remove::run(
         &remove::RemoveOptions {
-            topology: &topology,
+            profile: &profile,
             state_anchor: &anchor,
             agent_dir: Some(&agent_dir_text),
             skills_dir: args.skills_dir.as_deref(),
@@ -1441,7 +1455,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
     }
     if args.dry_run {
         out.push(format!(
-            "dry-run: would remove '{topology}' from {}",
+            "dry-run: would remove profile package '{profile}' from {}",
             agent_dir.display()
         ));
         return finish("remove", args.json, out, 0);
@@ -1454,7 +1468,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
         Ok(manifest) => manifest.is_some(),
         Err(exc) => {
             let recovery = format!(
-                "re-run 'remove -t {topology} --agent-dir {}' — removal is \
+                "re-run 'remove --profile {profile} --agent-dir {}' — removal is \
                  retryable and will finish reconciling the registry",
                 agent_dir.display()
             );
@@ -1468,7 +1482,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
         &matching_install_ids,
         manifest_present,
         RemovalScope {
-            topology: &topology,
+            profile: &profile,
             agent_dir: &agent_dir,
             manifest_path: &manifest_path,
         },
@@ -1507,7 +1521,7 @@ struct ReconciledRemoval {
 /// captured `out` lines are preserved and the error states the target
 /// state and recovery path.
 struct RemovalScope<'a> {
-    topology: &'a str,
+    profile: &'a str,
     agent_dir: &'a Path,
     manifest_path: &'a Path,
 }
@@ -1521,7 +1535,7 @@ fn reconcile_removal(
     out: &[String],
 ) -> Result<ReconciledRemoval, CliError> {
     let RemovalScope {
-        topology,
+        profile,
         agent_dir,
         manifest_path,
     } = scope;
@@ -1535,11 +1549,11 @@ fn reconcile_removal(
             let Some(entry) = doc.get(alias) else {
                 continue;
             };
-            if entry.agent_dir.as_path() != agent_dir || entry.topology != topology {
+            if entry.agent_dir.as_path() != agent_dir || entry.profile != profile {
                 return Err(CliError::Registry(format!(
                     "install ID '{alias}' changed concurrently (now '{}' in \
                      {}); refusing to reconcile it",
-                    entry.topology,
+                    entry.profile,
                     entry.agent_dir.display()
                 )));
             }
@@ -1579,9 +1593,9 @@ fn reconcile_removal(
         Ok(()) => Ok(result),
         Err(exc) => {
             let recovery = format!(
-                "re-run 'remove -t {topology} --agent-dir {dir}' — removal is \
+                "re-run 'remove --profile {profile} --agent-dir {dir}' — removal is \
                  retryable; if the ownership manifest is already gone, run \
-                 'install -t {topology} --agent-dir {dir}' first, then remove \
+                 'install --profile {profile} --agent-dir {dir}' first, then remove \
                  again",
                 dir = agent_dir.display()
             );
@@ -1628,7 +1642,7 @@ fn prune_removed_sources(
             };
             if let Err(exc) = source::prune_cache(
                 &cache_root,
-                &topology_source(&source),
+                &profile_source(&source),
                 &referenced,
                 CACHE_KEEP_UNREFERENCED,
             ) {
@@ -1658,7 +1672,7 @@ fn cmd_profiles(args: &ProfilesArgs) -> Result<i32, CliError> {
                                 "managed": profile.managed.iter().map(|install| {
                                     json!({
                                         "install_id": install.install_id,
-                                        "topology": install.topology,
+                                        "profile": install.profile,
                                         "source": install.source.describe(),
                                     })
                                 }).collect::<Vec<_>>(),
@@ -1666,7 +1680,7 @@ fn cmd_profiles(args: &ProfilesArgs) -> Result<i32, CliError> {
                         })
                         .collect(),
                 );
-                print_json(&json!({ "command": "profiles list", "profiles": discovered }))?;
+                print_json(&json!({ "command": "profiles list", "target_profiles": discovered }))?;
             } else {
                 for profile in &discovered {
                     let label = profile.name.as_deref().unwrap_or("(custom)");
@@ -1679,7 +1693,7 @@ fn cmd_profiles(args: &ProfilesArgs) -> Result<i32, CliError> {
                         println!(
                             "    install ID {}: {} (via {})",
                             install.install_id,
-                            install.topology,
+                            install.profile,
                             install.source.describe()
                         );
                     }
@@ -1692,9 +1706,9 @@ fn cmd_profiles(args: &ProfilesArgs) -> Result<i32, CliError> {
 
 fn cmd_status(args: &StatusArgs) -> Result<i32, CliError> {
     let anchor = state_anchor()?;
-    if args.install_id.is_some() && (args.profile.is_some() || args.agent_dir.is_some()) {
+    if args.install_id.is_some() && (args.target_profile.is_some() || args.agent_dir.is_some()) {
         return Err(CliError::Usage(
-            "--install-id cannot be combined with --profile or --agent-dir: \
+            "--install-id cannot be combined with --target-profile or --agent-dir: \
              the install ID already selects the target"
                 .to_string(),
         ));
@@ -1709,7 +1723,7 @@ fn cmd_status(args: &StatusArgs) -> Result<i32, CliError> {
     // Status is read-only: resolving the target must not create a missing
     // profile directory the way `omp --profile NAME config path` does.
     let target = profiles::resolve_target_read_only(&profiles::TargetOptions {
-        profile: args.profile.as_deref(),
+        target_profile: args.target_profile.as_deref(),
         agent_dir: args.agent_dir.as_deref(),
     })?;
     let registry_doc = registry::load_registry(&anchor)?;
@@ -1738,31 +1752,31 @@ fn cmd_status(args: &StatusArgs) -> Result<i32, CliError> {
 }
 
 /// Emit the status of an explicitly unmanaged target: the result states
-/// the target is unmanaged and includes the manifest's topology when a
+/// the target is unmanaged and includes the manifest's profile when a
 /// manifest exists.
 fn emit_unmanaged(
     target: &profiles::ResolvedTarget,
     anchor: &Path,
     json: bool,
 ) -> Result<i32, CliError> {
-    let manifest_topology = state::load_manifest(&target.agent_dir, anchor)?
-        .and_then(|manifest| topology::manifest_topology(&manifest).map(str::to_string));
+    let manifest_profile = state::load_manifest(&target.agent_dir, anchor)?
+        .and_then(|manifest| profile::manifest_profile(&manifest).map(str::to_string));
     if json {
         print_json(&json!({
             "command": "status",
             "managed": false,
             "agent_dir": target.agent_dir.display().to_string(),
-            "profile": target.profile,
-            "topology": manifest_topology,
+            "target_profile": target.target_profile,
+            "profile": manifest_profile,
         }))?;
     } else {
         println!("unmanaged target: {}", target.agent_dir.display());
-        if let Some(profile) = &target.profile {
-            println!("profile: {profile}");
+        if let Some(profile) = &target.target_profile {
+            println!("target profile: {profile}");
         }
-        match &manifest_topology {
-            Some(topology) => {
-                println!("topology manifest: {topology}");
+        match &manifest_profile {
+            Some(profile) => {
+                println!("manifest profile package: {profile}");
                 println!("registry install ID: none");
             }
             None => println!(
@@ -1781,8 +1795,8 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
             status::ManifestStatus::Missing => json!("missing"),
             status::ManifestStatus::Mismatched { .. } => json!("mismatched"),
         };
-        let manifest_topology = match &report.manifest {
-            status::ManifestStatus::Mismatched { manifest_topology } => json!(manifest_topology),
+        let manifest_profile = match &report.manifest {
+            status::ManifestStatus::Mismatched { manifest_profile } => json!(manifest_profile),
             _ => Json::Null,
         };
         let freshness = match &report.freshness {
@@ -1802,15 +1816,15 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
             "install_id": report.install_id,
             "state": if report.state == InstallState::Installed { "installed" } else { "partial" },
             "agent_dir": report.agent_dir.display().to_string(),
+            "target_profile": report.target_profile,
             "profile": report.profile,
-            "topology": report.topology,
             "source": report.source.describe(),
             "git_ref": report.git_ref,
             "installed_at": report.installed_at,
             "installed_commit": report.installed_commit,
             "installed_digest": report.installed_digest,
             "manifest": manifest,
-            "manifest_topology": manifest_topology,
+            "manifest_profile": manifest_profile,
             "freshness": freshness,
         }))?;
     } else {
@@ -1823,10 +1837,10 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
                 "partial"
             }
         );
-        println!("topology: {}", report.topology);
+        println!("profile package: {}", report.profile);
         println!("agent dir: {}", report.agent_dir.display());
-        if let Some(profile) = &report.profile {
-            println!("profile: {profile}");
+        if let Some(profile) = &report.target_profile {
+            println!("target profile: {profile}");
         }
         match &report.git_ref {
             Some(reference) => {
@@ -1844,10 +1858,10 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
         match &report.manifest {
             status::ManifestStatus::Healthy => println!("manifest: healthy"),
             status::ManifestStatus::Missing => println!("manifest: missing"),
-            status::ManifestStatus::Mismatched { manifest_topology } => {
-                let found = manifest_topology
+            status::ManifestStatus::Mismatched { manifest_profile } => {
+                let found = manifest_profile
                     .as_deref()
-                    .unwrap_or("none (manifest declares no topology)");
+                    .unwrap_or("none (manifest declares no profile)");
                 println!("manifest: mismatched (manifest records '{found}')");
             }
         }
@@ -1933,7 +1947,7 @@ mod tests {
     impl TestDir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "omp-topology-reconcile-test-{}-{}",
+                "omp-profile-reconcile-test-{}-{}",
                 std::process::id(),
                 TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
@@ -1957,7 +1971,7 @@ mod tests {
         std::fs::create_dir(&anchor).expect("failed to create isolated state anchor");
         std::fs::create_dir(&agent_dir).expect("failed to create isolated agent directory");
         let alias = "reinstalled-alias";
-        let topology = "reinstalled-topology";
+        let profile = "reinstalled-profile";
 
         state::with_state_home_for_test(&state_home, || {
             assert!(
@@ -1969,7 +1983,7 @@ mod tests {
             let entry = RegistryEntry::new(
                 agent_dir.clone(),
                 None,
-                topology.to_string(),
+                profile.to_string(),
                 SourceSpec::Local {
                     path: anchor.clone(),
                 },
@@ -1992,7 +2006,7 @@ mod tests {
                 &[alias.to_string()],
                 false,
                 RemovalScope {
-                    topology,
+                    profile,
                     agent_dir: &agent_dir,
                     manifest_path: &state::manifest_path(&agent_dir, &anchor)
                         .expect("failed to resolve manifest path"),

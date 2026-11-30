@@ -1,7 +1,7 @@
-//! Topology package discovery from source repositories.
+//! Profile package discovery from source repositories.
 //!
-//! A source is either one profile package at its root (`topology.yml` and
-//! `agent/`) or a legacy catalog containing `topologies/<name>/` packages.
+//! A source is either one profile package at its root (`config.yml` and
+//! `agent/`) or a catalog containing `profiles/<name>/` packages.
 //! Resolution and cache management live in `source.rs`.
 
 use std::collections::BTreeMap;
@@ -14,27 +14,27 @@ use crate::fsx;
 use crate::value::{self, Value};
 use crate::yamlwork;
 
-/// The topology tree with every component beneath `tree_root` validated as
-/// a real, non-symlink directory entry.
+/// The profile catalog tree with every component beneath `tree_root`
+/// validated as a real, non-symlink directory entry.
 ///
 /// `tree_root` itself arrives canonicalized (local sources and validated
-/// cache checkouts), but `topologies` beneath it could still be a planted
+/// cache checkouts), but `profiles` beneath it could still be a planted
 /// symlink. A symlinked component is rejected with an error — never followed —
 /// so listing and lookup can never be redirected outside
 /// the source tree. A missing component is not a symlink and passes
 /// through; downstream callers handle absent trees as before.
-fn checked_topologies_dir(tree_root: &Path) -> Result<PathBuf, CliError> {
-    let dir = tree_root.join("topologies");
+fn checked_profiles_dir(tree_root: &Path) -> Result<PathBuf, CliError> {
+    let dir = tree_root.join("profiles");
     if fsx::is_symlink(&dir) {
-        return Err(CliError::Topology(format!(
-            "topology tree path {} is a symlink; refusing to follow it, \
+        return Err(CliError::Profile(format!(
+            "profile catalog path {} is a symlink; refusing to follow it, \
              remove the link and retry",
             dir.display()
         )));
     }
     Ok(dir)
 }
-/// A source can be one root package or a legacy topology catalog.
+/// A source can be one root package or a `profiles/` catalog.
 #[derive(Debug)]
 enum SourceLayout {
     RootPackage,
@@ -44,30 +44,55 @@ enum SourceLayout {
 
 /// Identify a source layout without following a symlinked catalog path.
 /// Repositories that contain both formats are ambiguous and fail closed.
+/// A source still carrying the retired v0.3 layout (`topology.yml`
+/// manifest or `topologies/` catalog) is rejected with migration guidance
+/// rather than being misread as a new-layout or empty source.
 fn source_layout(tree_root: &Path) -> Result<SourceLayout, CliError> {
-    let catalog = checked_topologies_dir(tree_root)?;
+    let catalog = checked_profiles_dir(tree_root)?;
     let has_catalog = match std::fs::symlink_metadata(&catalog) {
         Ok(metadata) if metadata.file_type().is_dir() => true,
         Ok(_) => {
-            return Err(CliError::Topology(format!(
-                "topology catalog path {} is not a directory",
+            return Err(CliError::Profile(format!(
+                "profile catalog path {} is not a directory",
                 catalog.display()
             )));
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(io_err(&catalog, err)),
     };
-    let package_manifest = tree_root.join("topology.yml");
+    let package_manifest = tree_root.join("config.yml");
     let has_root_package = match std::fs::symlink_metadata(&package_manifest) {
         Ok(_) => true,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(io_err(&package_manifest, err)),
     };
 
+    let retired_manifest = tree_root.join("topology.yml");
+    let has_retired_manifest = match std::fs::symlink_metadata(&retired_manifest) {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(io_err(&retired_manifest, err)),
+    };
+    let retired_catalog = tree_root.join("topologies");
+    let has_retired_catalog = match std::fs::symlink_metadata(&retired_catalog) {
+        Ok(metadata) => metadata.file_type().is_dir() || metadata.file_type().is_symlink(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(io_err(&retired_catalog, err)),
+    };
+    if has_retired_manifest || has_retired_catalog {
+        return Err(CliError::Profile(format!(
+            "source root {} uses the retired 'topology.yml' manifest or \
+             'topologies/' catalog layout; v0.4.0 renamed the package \
+             manifest to 'config.yml' and the catalog directory to \
+             'profiles/'; rename them and retry",
+            tree_root.display()
+        )));
+    }
+
     match (has_root_package, has_catalog) {
-        (true, true) => Err(CliError::Topology(format!(
-            "source root {} contains both a root topology.yml package and a \
-             topologies/ catalog; refusing ambiguous source",
+        (true, true) => Err(CliError::Profile(format!(
+            "source root {} contains both a root config.yml package and a \
+             profiles/ catalog; refusing ambiguous source",
             tree_root.display()
         ))),
         (true, false) => Ok(SourceLayout::RootPackage),
@@ -99,12 +124,12 @@ fn model_field<'a>(model: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
-/// Parse `topology.yml` of a topology directory into the strict model.
-pub fn topology_metadata(topology_dir: &Path) -> Result<Value, CliError> {
-    let meta_path = topology_dir.join("topology.yml");
+/// Parse `config.yml` of a package directory into the strict model.
+pub fn profile_metadata(profile_dir: &Path) -> Result<Value, CliError> {
+    let meta_path = profile_dir.join("config.yml");
     let meta = match std::fs::symlink_metadata(&meta_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(CliError::Topology(format!(
+            return Err(CliError::Profile(format!(
                 "{} is missing",
                 meta_path.display()
             )));
@@ -113,114 +138,112 @@ pub fn topology_metadata(topology_dir: &Path) -> Result<Value, CliError> {
         Ok(meta) => meta,
     };
     if meta.file_type().is_symlink() {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "{} is a symlink; refusing to follow it",
             meta_path.display()
         )));
     }
     if !meta.file_type().is_file() {
-        return Err(CliError::Topology(format!(
+        return Err(CliError::Profile(format!(
             "{} is not a regular file",
             meta_path.display()
         )));
     }
     let bytes = std::fs::read(&meta_path).map_err(|err| io_err(&meta_path, err))?;
-    let doc = yamlwork::parse_config(&bytes, "topology metadata")?;
-    let model = yamlwork::migrated_model(&doc, "topology metadata")?;
+    let doc = yamlwork::parse_config(&bytes, "profile package metadata")?;
+    let model = yamlwork::migrated_model(&doc, "profile package metadata")?;
     Ok(model)
 }
 
-/// Resolve a topology name to its directory inside a source root, validating
-/// the slug, declared metadata name, and (optionally) installability. A
-/// source may be a root-level package or a legacy `topologies/` catalog.
-/// Catalog/package directories are never followed through symlinks.
-pub fn find_topology(
+/// Resolve a profile package name to its directory inside a source root,
+/// validating the slug, declared metadata name, and (optionally)
+/// installability. A source may be a root-level package or a `profiles/`
+/// catalog. Catalog/package directories are never followed through
+/// symlinks.
+pub fn find_profile(
     tree_root: &Path,
     name: &str,
     require_installable: bool,
 ) -> Result<PathBuf, CliError> {
     if !is_slug(name) {
         return Err(CliError::Usage(format!(
-            "invalid topology name '{name}': expected a simple slug like \
+            "invalid profile package name '{name}': expected a simple slug like \
              'digital-product-studio'"
         )));
     }
 
-    let (topology_dir, root_package) = match source_layout(tree_root)? {
+    let (profile_dir, root_package) = match source_layout(tree_root)? {
         SourceLayout::RootPackage => (tree_root.to_path_buf(), true),
-        SourceLayout::Catalog(topologies_dir) => {
-            let topology_dir = topologies_dir.join(name);
-            if fsx::is_symlink(&topology_dir) {
-                return Err(CliError::Topology(format!(
-                    "topology '{name}' resolves to a symlinked directory ({}); \
+        SourceLayout::Catalog(profiles_dir) => {
+            let profile_dir = profiles_dir.join(name);
+            if fsx::is_symlink(&profile_dir) {
+                return Err(CliError::Profile(format!(
+                    "profile package '{name}' resolves to a symlinked directory ({}); \
                      refusing to follow it, remove the link and retry",
-                    topology_dir.display()
+                    profile_dir.display()
                 )));
             }
-            let topology_dir = if !topology_dir.is_dir() {
-                match topology_by_declared_name(&topologies_dir, name)? {
+            let profile_dir = if !profile_dir.is_dir() {
+                match profile_by_declared_name(&profiles_dir, name)? {
                     Some(dir) => dir,
                     None => {
                         return Err(CliError::Usage(format!(
-                            "unknown topology '{name}' (looked in {})",
-                            topologies_dir.display()
+                            "unknown profile package '{name}' (looked in {})",
+                            profiles_dir.display()
                         )));
                     }
                 }
             } else {
-                topology_dir
+                profile_dir
             };
-            (topology_dir, false)
+            (profile_dir, false)
         }
         SourceLayout::Missing => {
             return Err(CliError::Usage(format!(
-                "unknown topology '{name}': source {} contains neither a \
-                 root topology.yml package nor a topologies/ catalog",
+                "unknown profile package '{name}': source {} contains neither a \
+                 root config.yml package nor a profiles/ catalog",
                 tree_root.display()
             )));
         }
     };
-    let meta = topology_metadata(&topology_dir)?;
-    // Accept exactly the name `list_topologies` displays for this source.
+    let meta = profile_metadata(&profile_dir)?;
+    // Accept exactly the name `list_profiles` displays for this source.
     // A root package has no directory slug to use as a fallback, so its
     // manifest must declare the package name explicitly.
     let declared = match model_field(&meta, "name") {
         Some(value) => value::display_metadata(Some(value)),
         None if root_package => String::new(),
-        None => topology_dir
+        None => profile_dir
             .file_name()
             .and_then(|dir_name| dir_name.to_str())
             .unwrap_or_default()
             .to_string(),
     };
     if declared != name {
-        return Err(CliError::Topology(format!(
-            "topology source declares name '{declared}', not '{name}'"
+        return Err(CliError::Profile(format!(
+            "profile package source declares name '{declared}', not '{name}'"
         )));
     }
     if require_installable && !matches!(model_field(&meta, "installable"), Some(Value::Bool(true)))
     {
         return Err(CliError::Usage(format!(
-            "topology '{name}' is not installable"
+            "profile package '{name}' is not installable"
         )));
     }
-    Ok(topology_dir)
+    Ok(profile_dir)
 }
 
-/// Find the directory whose `topology.yml` declares `name` in its `name`
-/// metadata field — the fallback used by [`find_topology`] when no
+/// Find the directory whose `config.yml` declares `name` in its `name`
+/// metadata field — the fallback used by [`find_profile`] when no
 /// directory is named exactly like the requested slug. Symlinked
 /// directories are never followed and unparseable or nameless metadata is
-/// skipped, mirroring [`list_topologies`]. Deterministically picks the
+/// skipped, mirroring [`list_profiles`]. Deterministically picks the
 /// first match by directory name.
-fn topology_by_declared_name(
-    topologies_dir: &Path,
-    name: &str,
-) -> Result<Option<PathBuf>, CliError> {
-    let entries = match std::fs::read_dir(topologies_dir) {
+fn profile_by_declared_name(profiles_dir: &Path, name: &str) -> Result<Option<PathBuf>, CliError> {
+    let entries = match std::fs::read_dir(profiles_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(io_err(topologies_dir, err)),
+        Err(err) => return Err(io_err(profiles_dir, err)),
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -228,7 +251,7 @@ fn topology_by_declared_name(
         .collect();
     dirs.sort();
     for dir in dirs {
-        let Ok(meta) = topology_metadata(&dir) else {
+        let Ok(meta) = profile_metadata(&dir) else {
             continue;
         };
         if let Some(value) = model_field(&meta, "name")
@@ -240,22 +263,22 @@ fn topology_by_declared_name(
     Ok(None)
 }
 
-/// All installable topologies inside a source root, sorted by catalog
+/// All installable profile packages inside a source root, sorted by catalog
 /// directory name. A root-level package yields exactly its declared
 /// `(name, version, description)`. Catalog/package symlinks are never
 /// followed; roots containing both layouts are rejected as ambiguous.
-pub fn list_topologies(tree_root: &Path) -> Result<Vec<(String, String, String)>, CliError> {
+pub fn list_profiles(tree_root: &Path) -> Result<Vec<(String, String, String)>, CliError> {
     let mut results = Vec::new();
     let catalog = match source_layout(tree_root)? {
         SourceLayout::RootPackage => {
-            let meta = topology_metadata(tree_root)?;
+            let meta = profile_metadata(tree_root)?;
             if !matches!(model_field(&meta, "installable"), Some(Value::Bool(true))) {
                 return Ok(results);
             }
             let name = meta_name(&meta);
             if !is_slug(&name) {
-                return Err(CliError::Topology(format!(
-                    "root topology.yml must declare a valid slug name; found '{name}'"
+                return Err(CliError::Profile(format!(
+                    "root config.yml must declare a valid slug name; found '{name}'"
                 )));
             }
             let version = meta_version(&meta);
@@ -288,11 +311,11 @@ pub fn list_topologies(tree_root: &Path) -> Result<Vec<(String, String, String)>
         .collect();
     dirs.sort();
     for dir in dirs {
-        let meta_path = dir.join("topology.yml");
+        let meta_path = dir.join("config.yml");
         if !meta_path.is_file() {
             continue;
         }
-        let Ok(meta) = topology_metadata(&dir) else {
+        let Ok(meta) = profile_metadata(&dir) else {
             continue;
         };
         if !matches!(model_field(&meta, "installable"), Some(Value::Bool(true))) {
@@ -334,8 +357,8 @@ pub fn meta_version(meta: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Sorted `(relative, absolute)` pairs for every file under the
-/// topology's `agent/` overlay, `config.yml` included, rejecting symlinks
+/// Sorted `(relative, absolute)` pairs for every file under the profile
+/// package's `agent/` overlay, `config.yml` included, rejecting symlinks
 /// and unsafe relative paths.
 ///
 /// The `agent/` root itself must be a real directory: a symlinked root is
@@ -348,11 +371,11 @@ pub fn meta_version(meta: &Value) -> String {
 /// [`crate::source::overlay_digest`]; the former drops `config.yml` (user
 /// config, merged separately at install), the latter keeps it (config-only
 /// edits must still change the drift fingerprint).
-pub fn source_overlay_paths(topology_dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
-    let agent_root = topology_dir.join("agent");
+pub fn source_overlay_paths(profile_dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+    let agent_root = profile_dir.join("agent");
     if fsx::is_symlink(&agent_root) {
-        return Err(CliError::Topology(format!(
-            "topology overlay root {} is a symlink; refusing to follow it, \
+        return Err(CliError::Profile(format!(
+            "profile package overlay root {} is a symlink; refusing to follow it, \
              remove the link and retry",
             agent_root.display()
         )));
@@ -369,8 +392,8 @@ pub fn source_overlay_paths(topology_dir: &Path) -> Result<Vec<(String, PathBuf)
             let path = entry.path();
             let file_type = entry.file_type().map_err(|err| io_err(&path, err))?;
             if file_type.is_symlink() {
-                return Err(CliError::Topology(format!(
-                    "topology overlay contains an unsafe source path: {} \
+                return Err(CliError::Profile(format!(
+                    "profile package overlay contains an unsafe source path: {} \
                      (symlinks are not installable)",
                     path.strip_prefix(&agent_root)
                         .map(|rel| rel.display().to_string())
@@ -400,8 +423,8 @@ pub fn source_overlay_paths(topology_dir: &Path) -> Result<Vec<(String, PathBuf)
             // a lossy replacement could collapse two distinct files into
             // one entry.
             let part = component.as_os_str().to_str().ok_or_else(|| {
-                CliError::Topology(format!(
-                    "topology overlay contains a non-UTF-8 file name, \
+                CliError::Profile(format!(
+                    "profile package overlay contains a non-UTF-8 file name, \
                      which cannot be addressed safely: {}",
                     path.display()
                 ))
@@ -415,8 +438,8 @@ pub fn source_overlay_paths(topology_dir: &Path) -> Result<Vec<(String, PathBuf)
         // backslashes, which Python's `as_posix()`+`safe_rel` pair
         // rejected as well.
         if !fsx::safe_rel(&rel) {
-            return Err(CliError::Topology(format!(
-                "topology overlay contains an unsafe source path: {rel}"
+            return Err(CliError::Profile(format!(
+                "profile package overlay contains an unsafe source path: {rel}"
             )));
         }
         files.push((rel, path));
@@ -424,11 +447,12 @@ pub fn source_overlay_paths(topology_dir: &Path) -> Result<Vec<(String, PathBuf)
     Ok(files)
 }
 
-/// Read every file under the topology's `agent/` overlay (sorted, with
-/// `config.yml` excluded), rejecting symlinks and unsafe relative paths.
-pub fn source_agent_files(topology_dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, CliError> {
+/// Read every file under the profile package's `agent/` overlay (sorted,
+/// with `config.yml` excluded), rejecting symlinks and unsafe relative
+/// paths.
+pub fn source_agent_files(profile_dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, CliError> {
     let mut files = BTreeMap::new();
-    for (rel, path) in source_overlay_paths(topology_dir)? {
+    for (rel, path) in source_overlay_paths(profile_dir)? {
         if rel == yamlwork::CONFIG_NAME {
             continue;
         }
@@ -438,7 +462,14 @@ pub fn source_agent_files(topology_dir: &Path) -> Result<BTreeMap<String, Vec<u8
     Ok(files)
 }
 
-/// Manifest `topology` string field for comparisons.
-pub fn manifest_topology(manifest: &Json) -> Option<&str> {
-    manifest.get("topology").and_then(Json::as_str)
+/// Manifest `profile` string field (the installed profile package name)
+/// for comparisons. Manifests written before v0.4.0 record the package as
+/// `topology`; that legacy spelling is read here so pre-upgrade installs
+/// keep comparing correctly, and the next install rewrites the manifest
+/// with the current key.
+pub fn manifest_profile(manifest: &Json) -> Option<&str> {
+    manifest
+        .get("profile")
+        .or_else(|| manifest.get("topology"))
+        .and_then(Json::as_str)
 }

@@ -1,8 +1,9 @@
 //! Cross-agent install registry: a versioned JSON document under the XDG
 //! state root that maps stable aliases to install metadata.
 //!
-//! The registry records *metadata only* — agent directory, topology, source
-//! spec, resolved commit, overlay digest, timestamp, and install state. It
+//! The registry records *metadata only* — agent directory, profile package,
+//! target profile, source spec, resolved commit, overlay digest, timestamp,
+//! and install state. It
 //! never stores credentials, config contents, or file payloads; the
 //! per-agent ownership manifest (`state.rs`) stays authoritative for safe
 //! removal.
@@ -35,7 +36,14 @@ use crate::fsx;
 use crate::state;
 
 /// Registry format version written by this installer.
-pub const REGISTRY_VERSION: u64 = 1;
+pub const REGISTRY_VERSION: u64 = 2;
+
+/// Registry format version written before the profile-terminology
+/// migration: v1 entries record the profile package as `topology` and the
+/// OMP destination as `profile`. v1 documents are read (their fields are
+/// mapped onto the v2 meanings) and the next write persists v2
+/// atomically; v1 is never written.
+const LEGACY_REGISTRY_VERSION: u64 = 1;
 
 /// Snapshots retained per agent state directory by [`prune_snapshots`].
 pub const SNAPSHOT_KEEP: usize = 10;
@@ -70,7 +78,7 @@ fn strict_state_root(path: &Path) -> Result<Option<RootFd>, CliError> {
     match RootFd::open_strict_root(path).map_err(|err| io_err(path, err))? {
         crate::anchored::StrictRoot::Pinned(root) => Ok(Some(root)),
         crate::anchored::StrictRoot::Absent => Ok(None),
-        crate::anchored::StrictRoot::Symlink => Err(CliError::Topology(format!(
+        crate::anchored::StrictRoot::Symlink => Err(CliError::Profile(format!(
             "refusing to continue: the state directory '{}' is a symlink",
             path.display()
         ))),
@@ -78,14 +86,37 @@ fn strict_state_root(path: &Path) -> Result<Option<RootFd>, CliError> {
 }
 
 /// Pin the state root for reading: `None` when it does not exist yet.
+///
+/// A concurrent first migration can rename the legacy root into the
+/// current namespace between resolving the served root and pinning it:
+/// the pin then finds the selected legacy root absent even though the
+/// migrated state now lives under the current root, and treating that as
+/// "no registry" would silently drop every registered install. That one
+/// disappearance re-resolves and retries the pin once; a persistent
+/// absence (the re-resolved root is the same path) stays genuine absence,
+/// a re-resolve that finds both namespaces errors fail-closed, and the
+/// retried pin keeps the symlink refusal — the retry never loops.
 fn open_state(repo_root: &Path) -> Result<Option<RootFd>, CliError> {
-    strict_state_root(&state::state_root(repo_root)?)
+    let path = state::state_root(repo_root)?;
+    match strict_state_root(&path)? {
+        Some(root) => Ok(Some(root)),
+        None => {
+            let retry = state::state_root(repo_root)?;
+            if retry == path {
+                return Ok(None);
+            }
+            strict_state_root(&retry)
+        }
+    }
 }
 
-/// Pin the state root, creating it (and missing parents, chmodded to
-/// `0o700` like `fsx::makedirs_private`) when absent.
+/// Pin the state root for mutation, creating it (and missing parents,
+/// chmodded to `0o700` like `fsx::makedirs_private`) when absent. A
+/// mutating operation migrates a legacy `omp-topology` root into the
+/// `omp-profile` namespace first ([`state::migrate_state_root`]), so
+/// registry writes and lock files never land in the legacy namespace.
 fn open_state_create(repo_root: &Path) -> Result<RootFd, CliError> {
-    let path = state::state_root(repo_root)?;
+    let path = state::migrate_state_root(repo_root)?;
     RootFd::open_or_create_private(&path).map_err(|err| io_err(&path, err))
 }
 
@@ -133,18 +164,19 @@ impl InstallState {
     }
 }
 
-/// Metadata for one installed topology, keyed by its stable alias.
+/// Metadata for one installed profile package, keyed by its stable alias.
 ///
 /// Contains metadata only — never credentials or config contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryEntry {
     /// Resolved absolute agent directory this install targets.
     pub agent_dir: PathBuf,
-    /// OMP profile name (`--profile`), when the target was profile-selected.
-    pub profile: Option<String>,
-    /// Installed topology name.
-    pub topology: String,
-    /// Where the topology source came from.
+    /// OMP destination profile name (`--target-profile`), when the target
+    /// was profile-selected.
+    pub target_profile: Option<String>,
+    /// Installed profile package name (`--profile`).
+    pub profile: String,
+    /// Where the profile source came from.
     pub source: SourceSpec,
     /// Requested git ref (branch/tag) for GitHub sources.
     pub git_ref: Option<String>,
@@ -170,8 +202,8 @@ impl RegistryEntry {
     /// local time.
     pub fn new(
         agent_dir: PathBuf,
-        profile: Option<String>,
-        topology: String,
+        target_profile: Option<String>,
+        profile: String,
         source: SourceSpec,
         git_ref: Option<String>,
         resolved_commit: Option<String>,
@@ -179,8 +211,8 @@ impl RegistryEntry {
     ) -> Self {
         RegistryEntry {
             agent_dir,
+            target_profile,
             profile,
-            topology,
             source,
             git_ref,
             resolved_commit,
@@ -231,7 +263,12 @@ pub fn cross_alias_ownership(
         }
         let other_path =
             state::manifest_path_for_slot(agent_dir, state_anchor, alias, entry.manifest_slot)?;
-        if other_path == own_manifest_path {
+        // The caller's own path may predate a lock-triggered migration
+        // of the legacy state namespace, while `other_path` is always
+        // recomputed under the current root; compare with both re-rooted
+        // onto the current namespace so the caller's own manifest is
+        // never mistaken for a sibling's.
+        if state::same_state_path(&other_path, own_manifest_path, state_anchor)? {
             continue;
         }
         let Some(other) = state::load_manifest_at(&other_path, state_anchor)? else {
@@ -417,8 +454,10 @@ pub fn serialize_registry(registry: &Registry) -> Result<Vec<u8>, CliError> {
 /// normally use [`with_registry`], which couples the write to the lock;
 /// this is for callers that already hold a [`RegistryLock`].
 pub fn write_registry(repo_root: &Path, registry: &Registry) -> Result<(), CliError> {
-    let path = registry_path(repo_root)?;
+    // Open (and migrate, when needed) first so the error path names the
+    // current namespace, not a legacy root the migration just renamed.
     let root = open_state_create(repo_root)?;
+    let path = registry_path(repo_root)?;
     root.write_private("registry.json", &serialize_registry(registry)?)
         .map_err(|err| io_err(&path, err))
 }
@@ -435,8 +474,11 @@ pub struct RegistryLock {
 impl RegistryLock {
     /// Acquire the registry lock, waiting at most [`LOCK_TIMEOUT`].
     pub fn acquire(repo_root: &Path) -> Result<RegistryLock, CliError> {
-        let path = lock_path(repo_root)?;
+        // Open (and migrate, when needed) first so the lock-contention
+        // error names the current namespace, not a legacy root the
+        // migration just renamed.
         let root = open_state_create(repo_root)?;
+        let path = lock_path(repo_root)?;
         let start = Instant::now();
         loop {
             let line = format!("pid={} acquired={}\n", std::process::id(), fsx::timestamp());
@@ -542,6 +584,10 @@ pub fn clear_recovery_snapshots(
     alias: Option<&str>,
     include_untagged: bool,
 ) -> Result<usize, CliError> {
+    // Removing recovery markers is a mutation: migrate a legacy root
+    // into the current namespace first, so the removal below and the
+    // agent state path both resolve to the migrated root.
+    state::migrate_state_root(state_anchor)?;
     let state = state::agent_state_dir(agent_dir, state_anchor)?;
     let Some(root) = strict_state_root(&state)? else {
         return Ok(0);
@@ -668,6 +714,10 @@ fn recovery_marker_present(root: &RootFd, snapshot_rel: &str) -> bool {
 /// Complexity: O(N log N) in the number of snapshot directories for the
 /// combined sort.
 pub fn prune_snapshots(agent_dir: &Path, repo_root: &Path, keep: usize) -> Result<(), CliError> {
+    // Pruning removes snapshot directories: migrate a legacy root into
+    // the current namespace first, so the removals below and the agent
+    // state path both resolve to the migrated root.
+    state::migrate_state_root(repo_root)?;
     let state = state::agent_state_dir(agent_dir, repo_root)?;
     let Some(root) = strict_state_root(&state)? else {
         return Ok(());
@@ -720,7 +770,11 @@ fn is_timestamp(text: &str) -> bool {
 }
 
 /// Strict parse of the registry document; rejects unknown fields so a
-/// newer schema fails closed instead of being silently downgraded.
+/// newer schema fails closed instead of being silently downgraded. Both
+/// the current [`REGISTRY_VERSION`] and [`LEGACY_REGISTRY_VERSION`]
+/// documents load; a legacy document's entries are mapped onto the v2
+/// field meanings and the returned document always reports
+/// [`REGISTRY_VERSION`], so the next write persists v2 atomically.
 fn registry_from_json(data: &Json) -> Result<Registry, CliError> {
     let obj = data
         .as_object()
@@ -730,10 +784,11 @@ fn registry_from_json(data: &Json) -> Result<Registry, CliError> {
         .get("version")
         .and_then(Json::as_u64)
         .ok_or_else(|| fail("missing or non-numeric 'version'"))?;
-    if version != REGISTRY_VERSION {
+    if version != REGISTRY_VERSION && version != LEGACY_REGISTRY_VERSION {
         return Err(fail(format!(
-            "unsupported registry version {version} (this installer writes \
-             version {REGISTRY_VERSION}); refusing to downgrade"
+            "unsupported registry version {version} (this installer reads \
+             versions {LEGACY_REGISTRY_VERSION} and {REGISTRY_VERSION} and \
+             writes version {REGISTRY_VERSION}); refusing to downgrade"
         )));
     }
     let aliases_obj = obj
@@ -743,7 +798,7 @@ fn registry_from_json(data: &Json) -> Result<Registry, CliError> {
     let mut aliases = BTreeMap::new();
     for (alias, value) in aliases_obj {
         validate_alias(alias)?;
-        let entry = entry_from_json(alias, value)?;
+        let entry = entry_from_json(alias, value, version)?;
         aliases.insert(alias.clone(), entry);
     }
     // Fail closed on a corrupt document: the legacy manifest of one agent
@@ -762,7 +817,13 @@ fn registry_from_json(data: &Json) -> Result<Registry, CliError> {
             )));
         }
     }
-    Ok(Registry { version, aliases })
+    // The loaded document always reports the current version: a v1
+    // document was migrated field-by-field above, and the next write
+    // (atomic temp-file + rename) persists it as v2.
+    Ok(Registry {
+        version: REGISTRY_VERSION,
+        aliases,
+    })
 }
 
 fn registry_to_json(registry: &Registry) -> Result<Json, CliError> {
@@ -796,12 +857,16 @@ pub fn validate_alias(alias: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn entry_from_json(alias: &str, value: &Json) -> Result<RegistryEntry, CliError> {
+fn entry_from_json(alias: &str, value: &Json, version: u64) -> Result<RegistryEntry, CliError> {
     let obj = value
         .as_object()
         .ok_or_else(|| fail(format!("entry '{alias}' must be a JSON object")))?;
-    reject_unknown(
-        obj,
+    // v1 recorded the profile package as 'topology' and the OMP
+    // destination as 'profile'; v2 records the package as 'profile' and
+    // the destination as 'target_profile'. The known-field lists stay
+    // version-specific so a mixed document fails closed instead of being
+    // half-migrated.
+    let known: &[&str] = if version == LEGACY_REGISTRY_VERSION {
         &[
             "agent_dir",
             "profile",
@@ -813,9 +878,22 @@ fn entry_from_json(alias: &str, value: &Json) -> Result<RegistryEntry, CliError>
             "installed_at",
             "state",
             "manifest",
-        ],
-        &format!("entry '{alias}'"),
-    )?;
+        ]
+    } else {
+        &[
+            "agent_dir",
+            "target_profile",
+            "profile",
+            "source",
+            "ref",
+            "resolved_commit",
+            "overlay_digest",
+            "installed_at",
+            "state",
+            "manifest",
+        ]
+    };
+    reject_unknown(obj, known, &format!("entry '{alias}'"))?;
     let agent_dir = PathBuf::from(require_str(obj, "agent_dir", alias)?);
     if agent_dir.as_os_str().is_empty() {
         return Err(fail(format!("entry '{alias}' has an empty agent_dir")));
@@ -825,8 +903,17 @@ fn entry_from_json(alias: &str, value: &Json) -> Result<RegistryEntry, CliError>
             "entry '{alias}' has a non-absolute agent_dir"
         )));
     }
-    let profile = optional_str(obj, "profile", alias)?;
-    let topology = require_str(obj, "topology", alias)?.to_string();
+    let (target_profile, profile) = if version == LEGACY_REGISTRY_VERSION {
+        (
+            optional_str(obj, "profile", alias)?,
+            require_str(obj, "topology", alias)?.to_string(),
+        )
+    } else {
+        (
+            optional_str(obj, "target_profile", alias)?,
+            require_str(obj, "profile", alias)?.to_string(),
+        )
+    };
     let source = source_from_json(alias, obj.get("source"))?;
     let git_ref = optional_str(obj, "ref", alias)?;
     let resolved_commit = optional_str(obj, "resolved_commit", alias)?;
@@ -871,8 +958,8 @@ fn entry_from_json(alias: &str, value: &Json) -> Result<RegistryEntry, CliError>
     };
     Ok(RegistryEntry {
         agent_dir,
+        target_profile,
         profile,
-        topology,
         source,
         git_ref,
         resolved_commit,
@@ -889,10 +976,13 @@ fn entry_to_json(entry: &RegistryEntry) -> Result<Json, CliError> {
         "agent_dir".to_string(),
         Json::String(utf8_path(&entry.agent_dir, "agent_dir")?.to_string()),
     );
-    if let Some(profile) = &entry.profile {
-        obj.insert("profile".to_string(), Json::String(profile.clone()));
+    if let Some(target_profile) = &entry.target_profile {
+        obj.insert(
+            "target_profile".to_string(),
+            Json::String(target_profile.clone()),
+        );
     }
-    obj.insert("topology".to_string(), Json::String(entry.topology.clone()));
+    obj.insert("profile".to_string(), Json::String(entry.profile.clone()));
     obj.insert("source".to_string(), source_to_json(&entry.source)?);
     if let Some(git_ref) = &entry.git_ref {
         obj.insert("ref".to_string(), Json::String(git_ref.clone()));
@@ -1056,8 +1146,8 @@ mod tests {
                 "sample",
                 RegistryEntry {
                     agent_dir,
-                    profile: None,
-                    topology: "sample-topology".to_string(),
+                    target_profile: None,
+                    profile: "sample-profile".to_string(),
                     source,
                     git_ref: None,
                     resolved_commit: None,
@@ -1108,7 +1198,99 @@ mod tests {
         let serialized = serialize_registry(&registry).expect("UTF-8 paths serialize");
         assert_eq!(
             serialized,
-            b"{\n  \"aliases\": {\n    \"sample\": {\n      \"agent_dir\": \"/tmp/agent\",\n      \"installed_at\": \"2026-01-02T03:04:05.000000\",\n      \"source\": {\n        \"kind\": \"local\",\n        \"path\": \"/tmp/source\"\n      },\n      \"state\": \"installed\",\n      \"topology\": \"sample-topology\"\n    }\n  },\n  \"version\": 1\n}\n"
+            b"{\n  \"aliases\": {\n    \"sample\": {\n      \"agent_dir\": \"/tmp/agent\",\n      \"installed_at\": \"2026-01-02T03:04:05.000000\",\n      \"profile\": \"sample-profile\",\n      \"source\": {\n        \"kind\": \"local\",\n        \"path\": \"/tmp/source\"\n      },\n      \"state\": \"installed\"\n    }\n  },\n  \"version\": 2\n}\n"
         );
+    }
+
+    /// A v1 registry document: the package is recorded as `topology` and
+    /// the OMP destination as `profile`.
+    fn v1_registry_bytes(agent_dir: &str) -> Vec<u8> {
+        format!(
+            "{{\n  \"aliases\": {{\n    \"sample\": {{\n      \"agent_dir\": \"{agent_dir}\",\n      \"installed_at\": \"2026-01-02T03:04:05.000000\",\n      \"profile\": \"work\",\n      \"source\": {{\n        \"kind\": \"local\",\n        \"path\": \"/tmp/source\"\n      }},\n      \"state\": \"installed\",\n      \"topology\": \"sample-package\"\n    }}\n  }},\n  \"version\": 1\n}}\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn load_migrates_v1_entries_to_v2_field_meanings() {
+        state::with_state_home_for_test(
+            &std::env::temp_dir().join("registry-v1-load-test"),
+            || {
+                let repo_root = std::env::temp_dir().join("registry-v1-load-test/repo");
+                let registry_path = registry_path(&repo_root).expect("registry path resolves");
+                std::fs::create_dir_all(registry_path.parent().expect("registry parent"))
+                    .expect("failed to create state home");
+                std::fs::write(&registry_path, v1_registry_bytes("/tmp/agent"))
+                    .expect("failed to write v1 registry");
+
+                let registry = load_registry(&repo_root).expect("v1 registry loads");
+                assert_eq!(registry.version, REGISTRY_VERSION);
+                let entry = registry.get("sample").expect("migrated entry");
+                assert_eq!(entry.profile, "sample-package");
+                assert_eq!(entry.target_profile.as_deref(), Some("work"));
+                assert_eq!(entry.state, InstallState::Installed);
+
+                // The next write persists v2 atomically: the v1 field names
+                // are gone and the document carries the v2 version.
+                write_registry(&repo_root, &registry).expect("v2 registry writes");
+                let bytes =
+                    std::fs::read(&registry_path).expect("failed to read rewritten registry");
+                let text = String::from_utf8(bytes).expect("registry is UTF-8");
+                assert!(text.contains("\"version\": 2"), "registry: {text}");
+                assert!(
+                    text.contains("\"profile\": \"sample-package\""),
+                    "registry: {text}"
+                );
+                assert!(
+                    text.contains("\"target_profile\": \"work\""),
+                    "registry: {text}"
+                );
+                assert!(!text.contains("\"topology\""), "registry: {text}");
+            },
+        );
+    }
+
+    #[test]
+    fn registry_rejects_mixed_version_entry_fields() {
+        state::with_state_home_for_test(&std::env::temp_dir().join("registry-mixed-test"), || {
+            let repo_root = std::env::temp_dir().join("registry-mixed-test/repo");
+            let registry_path = registry_path(&repo_root).expect("registry path resolves");
+            std::fs::create_dir_all(registry_path.parent().expect("registry parent"))
+                .expect("failed to create state home");
+
+            // A v2 document that still carries the retired v1 'topology'
+            // field fails closed instead of being half-migrated.
+            let mut mixed = String::from_utf8(v1_registry_bytes("/tmp/agent")).expect("utf8");
+            mixed = mixed.replace("\"version\": 1", "\"version\": 2");
+            std::fs::write(&registry_path, mixed).expect("failed to write mixed registry");
+            let err = load_registry(&repo_root).expect_err("mixed registry must fail");
+            assert!(
+                err.to_string().contains("unknown field 'topology'"),
+                "unexpected error: {err}"
+            );
+
+            // A v1 document with a v2 'target_profile' field also fails.
+            let mut mixed = String::from_utf8(v1_registry_bytes("/tmp/agent")).expect("utf8");
+            mixed = mixed.replace(
+                "\"profile\": \"work\"",
+                "\"profile\": \"work\",\n      \"target_profile\": \"work\"",
+            );
+            std::fs::write(&registry_path, mixed).expect("failed to write mixed registry");
+            let err = load_registry(&repo_root).expect_err("mixed registry must fail");
+            assert!(
+                err.to_string().contains("unknown field 'target_profile'"),
+                "unexpected error: {err}"
+            );
+
+            // An unsupported future version is still refused.
+            let mut future = String::from_utf8(v1_registry_bytes("/tmp/agent")).expect("utf8");
+            future = future.replace("\"version\": 1", "\"version\": 3");
+            std::fs::write(&registry_path, future).expect("failed to write future registry");
+            let err = load_registry(&repo_root).expect_err("future registry must fail");
+            assert!(
+                err.to_string().contains("unsupported registry version 3"),
+                "unexpected error: {err}"
+            );
+        });
     }
 }

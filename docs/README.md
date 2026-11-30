@@ -5,7 +5,6 @@ This directory contains documentation for using and maintaining the `omp-profile
 ## User documentation
 
 - [`installer-guide.md`](installer-guide.md) — commands, install lifecycle, source selection, dry runs, safety checks, and troubleshooting.
-- [`cli-migration-v0.3.md`](cli-migration-v0.3.md) — changes to the v0.3.0 CLI contract.
 
 ## Maintainer documentation
 
