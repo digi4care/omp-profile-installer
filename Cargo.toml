@@ -1,8 +1,8 @@
 [package]
-name = "omp-topology"
-version = "0.3.0"
+name = "omp-profile"
+version = "0.4.0"
 edition = "2024"
-description = "Install and manage OMP topology profiles"
+description = "Install and manage OMP profile packages"
 license = "Apache-2.0"
 publish = false
 
@@ -15,12 +15,12 @@ clap = { version = "4.6", features = ["derive"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 # Lossless YAML editing: preserves user comments/formatting during config
 # merge and removal restore; `migrate::to_yaml_1_2` keeps YAML 1.1 scalar
-# meanings (e.g. the topology fixture's `autoParallel: on` stays boolean).
+# meanings (e.g. the profile fixture's `autoParallel: on` stays boolean).
 yaml-edit = { version = "0.3.6", default-features = false }
 serde_json = "1"
 sha2 = "0.10"
 # Real SemVer parsing/ordering for install/update version validation
-# (declared topology versions, exact requested --version assertions, and
+# (declared profile versions, exact requested --version assertions, and
 # the installed-version downgrade rejection); never an ad-hoc numeric
 # split.
 semver = "1"

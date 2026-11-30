@@ -49,7 +49,7 @@ jobs:
       - name: Verify required package files
         run: |
           set -eu
-          for file in README.md topology.yml CHANGELOG.md; do
+          for file in README.md config.yml CHANGELOG.md; do
             if [ ! -f "$PACKAGE_DIR/$file" ]; then
               echo "missing required package file at package root: $file" >&2
               exit 1
@@ -89,10 +89,10 @@ jobs:
               s = value.to_s
               s.match?(/e/i) ? BigDecimal(s).to_s("F") : s
             end
-            manifest = YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml")), permitted_classes: [Date, Time])
-            abort "topology.yml must be a mapping" unless manifest.is_a?(Hash)
+            manifest = YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "config.yml")), permitted_classes: [Date, Time])
+            abort "config.yml must be a mapping" unless manifest.is_a?(Hash)
             expected = %w[name version description].to_h { |key| [key, render(manifest[key])] }
-            entries = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/profile-list.json")).fetch("topologies", [])
+            entries = JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/profile-list.json")).fetch("profiles", [])
             abort "expected exactly one listed profile, got #{entries.length}" unless entries.length == 1
             expected.each do |key, value|
               abort "listed #{key} mismatch: expected #{value.inspect}, got #{entries[0][key].inspect}" unless entries[0][key] == value
@@ -102,7 +102,7 @@ jobs:
       - name: Dry-run profile installation
         run: |
           set -eu
-          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "topology.yml"))).fetch("name")')"
+          slug="$(ruby -ryaml -e 'print YAML.safe_load(File.read(File.join(ENV.fetch("PACKAGE_DIR"), "config.yml"))).fetch("name")')"
           cargo run --locked --manifest-path _installer/Cargo.toml -- \
-            install -t "$slug" --source "$PACKAGE_DIR" --dry-run \
+            install --profile "$slug" --source "$PACKAGE_DIR" --dry-run \
             --agent-dir "$RUNNER_TEMP/agent"

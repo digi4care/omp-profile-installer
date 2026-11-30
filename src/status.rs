@@ -1,7 +1,8 @@
 //! Read-only status of one registry install ID.
 //!
 //! Answers, without mutating anything: what the registry records for an
-//! install ID (target agent directory, profile, topology, source, installed
+//! install ID (target agent directory, target profile, profile package,
+//! source, installed
 //! pin/digest, lifecycle state), whether the per-agent ownership manifest
 //! is present and agrees with the registry, and whether the installed
 //! content is current or an update is available.
@@ -12,40 +13,40 @@
 //!   [`source::resolve_remote_commit`] — `git ls-remote` only, never a
 //!   clone or cache write — and compare the answer to the recorded
 //!   `resolved_commit`.
-//! * Local sources canonicalize the recorded path, locate the topology
-//!   with [`topology::find_topology`], and hash its overlay with
+//! * Local sources canonicalize the recorded path, locate the profile
+//!   with [`profile::find_profile`], and hash its overlay with
 //!   [`source::overlay_digest`], comparing to the recorded
 //!   `overlay_digest`.
 //!
 //! A source that cannot be resolved (network failure, moved or deleted
-//! local checkout, removed topology) is reported as
+//! local checkout, removed profile) is reported as
 //! [`Freshness::Unknown`] with the reason, never as up-to-date. The
 //! registry and manifest fail closed as elsewhere: a malformed document is
 //! a hard error, not a guess.
 //!
 //! `state_anchor` is the stable state root anchor (separate from any
 //! source checkout), so an installed binary can report status without the
-//! topology repository or source being available.
+//! profile repository or source being available.
 
 use std::path::Path;
 
 use crate::error::{CliError, io_err};
+use crate::profile;
 use crate::registry::{InstallState, RegistryEntry, SourceSpec, load_registry};
-use crate::source::{self, TopologySource};
+use crate::source::{self, ProfileSource};
 use crate::state;
-use crate::topology;
 
 /// Health of the per-agent ownership manifest relative to the registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestStatus {
-    /// Present, parseable, and its `topology` field matches the registry
-    /// entry.
+    /// Present, parseable, and its `profile` field matches the registry
+    /// entry (a pre-v0.4 manifest's `topology` field is accepted).
     Healthy,
     /// No manifest exists at the expected state location.
     Missing,
-    /// Present, but its `topology` field disagrees with the registry entry
-    /// (`None` when the manifest declares no topology at all).
-    Mismatched { manifest_topology: Option<String> },
+    /// Present, but its `profile` field disagrees with the registry entry
+    /// (`None` when the manifest declares no profile at all).
+    Mismatched { manifest_profile: Option<String> },
 }
 
 /// Whether the installed content is still current.
@@ -57,7 +58,7 @@ pub enum Freshness {
     /// pin/digest.
     UpdateAvailable { current: String },
     /// The source could not be resolved right now (network failure, moved
-    /// or deleted local checkout, removed topology, or no recorded
+    /// or deleted local checkout, removed profile, or no recorded
     /// baseline to compare against); `reason` is the underlying message.
     Unknown { reason: String },
 }
@@ -72,10 +73,10 @@ pub struct AliasStatus {
     /// Resolved absolute agent directory this install targets.
     pub agent_dir: std::path::PathBuf,
     /// OMP profile name, when the target was profile-selected.
-    pub profile: Option<String>,
-    /// Installed topology name.
-    pub topology: String,
-    /// Where the topology source came from.
+    pub target_profile: Option<String>,
+    /// Installed profile package name.
+    pub profile: String,
+    /// Where the profile source came from.
     pub source: SourceSpec,
     /// Requested git ref (branch/tag) for GitHub sources.
     pub git_ref: Option<String>,
@@ -101,7 +102,7 @@ pub struct AliasStatus {
 /// ls-remote` only), local freshness hashes the source overlay in place.
 ///
 /// Errors: unknown install ID, an unreadable/unsupported-version registry
-/// or manifest. A present manifest whose topology disagrees, and an
+/// or manifest. A present manifest whose profile disagrees, and an
 /// unresolvable source, are reported in the returned data instead.
 pub fn alias_status(install_id: &str, state_anchor: &Path) -> Result<AliasStatus, CliError> {
     let registry = load_registry(state_anchor)?;
@@ -128,8 +129,8 @@ pub fn status_for_entry(
         install_id: install_id.to_string(),
         state: entry.state,
         agent_dir: entry.agent_dir.clone(),
+        target_profile: entry.target_profile.clone(),
         profile: entry.profile.clone(),
-        topology: entry.topology.clone(),
         source: entry.source.clone(),
         git_ref: entry.git_ref.clone(),
         installed_at: entry.installed_at.clone(),
@@ -140,7 +141,7 @@ pub fn status_for_entry(
     })
 }
 
-/// Manifest presence/health: present and its topology matches the entry.
+/// Manifest presence/health: present and its profile matches the entry.
 /// Reads the ownership manifest this install ID owns (per-install or
 /// legacy).
 fn manifest_status(
@@ -157,10 +158,10 @@ fn manifest_status(
     let Some(manifest) = state::load_manifest_at(&manifest_path, state_anchor)? else {
         return Ok(ManifestStatus::Missing);
     };
-    match topology::manifest_topology(&manifest) {
-        Some(name) if name == entry.topology => Ok(ManifestStatus::Healthy),
+    match profile::manifest_profile(&manifest) {
+        Some(name) if name == entry.profile => Ok(ManifestStatus::Healthy),
         other => Ok(ManifestStatus::Mismatched {
-            manifest_topology: other.map(str::to_string),
+            manifest_profile: other.map(str::to_string),
         }),
     }
 }
@@ -171,7 +172,7 @@ fn manifest_status(
 fn freshness(entry: &RegistryEntry) -> Freshness {
     match &entry.source {
         SourceSpec::GitHub { owner, repo } => {
-            let source = TopologySource::GitHub {
+            let source = ProfileSource::GitHub {
                 owner: owner.clone(),
                 repo: repo.clone(),
             };
@@ -190,7 +191,7 @@ fn freshness(entry: &RegistryEntry) -> Freshness {
             )
         }
         SourceSpec::Local { path } => {
-            let current = match local_overlay_digest(path, &entry.topology) {
+            let current = match local_overlay_digest(path, &entry.profile) {
                 Ok(digest) => digest,
                 Err(err) => {
                     return Freshness::Unknown {
@@ -207,12 +208,12 @@ fn freshness(entry: &RegistryEntry) -> Freshness {
     }
 }
 
-/// Canonicalize a local source path and hash the selected topology's
+/// Canonicalize a local source path and hash the selected profile's
 /// overlay. No writes anywhere; the source tree is only read.
-fn local_overlay_digest(path: &Path, topology: &str) -> Result<String, CliError> {
+fn local_overlay_digest(path: &Path, profile: &str) -> Result<String, CliError> {
     let root = std::fs::canonicalize(path).map_err(|err| io_err(path, err))?;
-    let topology_dir = topology::find_topology(&root, topology, false)?;
-    source::overlay_digest(&topology_dir)
+    let profile_dir = profile::find_profile(&root, profile, false)?;
+    source::overlay_digest(&profile_dir)
 }
 
 /// Compare the recorded baseline against the freshly resolved value.

@@ -1,4 +1,4 @@
-//! Local, read-only diagnostics for the current OMP topology installation state.
+//! Local, read-only diagnostics for the current OMP profile installation state.
 //!
 //! Doctor deliberately avoids source freshness checks: those can reach the
 //! network. It reads only OMP's version, local profile discovery, the registry,
@@ -15,7 +15,7 @@ use crate::anchored::{EntryKind, RootFd, StrictRoot};
 use crate::error::CliError;
 use crate::profiles::{self, TargetOptions};
 use crate::registry::{self, InstallState, Registry, RegistryEntry};
-use crate::{state, topology};
+use crate::{profile, state};
 
 pub(crate) fn run(
     install_id: Option<&str>,
@@ -29,7 +29,7 @@ pub(crate) fn run(
         "status": "ok",
         "omp": {"status": "unknown"},
         "installs": [],
-        "profiles": [],
+        "target_profiles": [],
         "unregistered": [],
         "findings": [],
     });
@@ -55,7 +55,10 @@ pub(crate) fn run(
             ),
         }
     } else if profile.is_some() || agent_dir.is_some() {
-        let target = profiles::resolve_target_read_only(&TargetOptions { profile, agent_dir });
+        let target = profiles::resolve_target_read_only(&TargetOptions {
+            target_profile: profile,
+            agent_dir,
+        });
         match target {
             Err(error) => finding(
                 &mut report,
@@ -79,7 +82,7 @@ pub(crate) fn run(
                     inspect_unregistered_manifests(
                         &mut report,
                         &target.agent_dir,
-                        target.profile.as_deref(),
+                        target.target_profile.as_deref(),
                         &registry,
                         state_anchor,
                     );
@@ -104,14 +107,14 @@ pub(crate) fn run(
                             .iter()
                             .map(|item| {
                                 json!({
-                                    "profile": item.name,
+                                    "name": item.name,
                                     "agent_dir": item.agent_dir.display().to_string(),
                                     "exists": item.exists,
                                     "install_ids": item.managed.iter().map(|install| install.install_id.clone()).collect::<Vec<_>>(),
                                 })
                             })
                             .collect::<Vec<_>>();
-                        report["profiles"] = json!(rows);
+                        report["target_profiles"] = json!(rows);
                         for item in profiles {
                             inspect_unregistered_manifests(
                                 &mut report,
@@ -223,16 +226,16 @@ fn inspect_entry(report: &mut Json, install_id: &str, entry: &RegistryEntry, sta
             return;
         }
     };
-    let manifest_topology = match state::load_manifest_at(&manifest_path, state_anchor) {
+    let manifest_profile = match state::load_manifest_at(&manifest_path, state_anchor) {
         Ok(Some(manifest)) => {
-            let found = topology::manifest_topology(&manifest).map(str::to_string);
-            if found.as_deref() != Some(entry.topology.as_str()) {
+            let found = profile::manifest_profile(&manifest).map(str::to_string);
+            if found.as_deref() != Some(entry.profile.as_str()) {
                 issues.push((
                     "manifest_mismatch",
                     format!(
-                        "ownership manifest for '{install_id}' declares topology '{}', expected '{}'",
+                        "ownership manifest for '{install_id}' declares profile '{}', expected '{}'",
                         found.as_deref().unwrap_or("none"),
-                        entry.topology
+                        entry.profile
                     ),
                 ));
             }
@@ -259,7 +262,7 @@ fn inspect_entry(report: &mut Json, install_id: &str, entry: &RegistryEntry, sta
         install_id,
         entry,
         status,
-        manifest_topology.as_deref(),
+        manifest_profile.as_deref(),
     );
     for (code, message) in issues {
         finding(report, "error", code, message);
@@ -271,7 +274,7 @@ fn append_install(
     install_id: &str,
     entry: &RegistryEntry,
     status: &str,
-    manifest_topology: Option<&str>,
+    manifest_profile: Option<&str>,
 ) {
     report["installs"]
         .as_array_mut()
@@ -280,10 +283,10 @@ fn append_install(
             "install_id": install_id,
             "status": status,
             "state": if entry.state == InstallState::Installed { "installed" } else { "partial" },
-            "topology": entry.topology,
             "profile": entry.profile,
+            "target_profile": entry.target_profile,
             "agent_dir": entry.agent_dir.display().to_string(),
-            "manifest_topology": manifest_topology,
+            "manifest_profile": manifest_profile,
         }));
 }
 
@@ -505,11 +508,11 @@ fn inspect_unregistered_manifest(
 ) {
     match state::load_manifest_at(manifest_path, state_anchor) {
         Ok(Some(manifest)) => {
-            let topology_name = topology::manifest_topology(&manifest).map(str::to_string);
+            let manifest_profile = profile::manifest_profile(&manifest).map(str::to_string);
             let mut item = json!({
-                "profile": profile,
+                "target_profile": profile,
                 "agent_dir": agent_dir.display().to_string(),
-                "topology": topology_name,
+                "profile": manifest_profile,
                 "status": "warning",
             });
             if let Some(install_id) = install_id {
@@ -519,12 +522,12 @@ fn inspect_unregistered_manifest(
                 .as_array_mut()
                 .expect("doctor unregistered is always an array")
                 .push(item);
-            let detail = match (install_id, topology_name.as_deref()) {
+            let detail = match (install_id, manifest_profile.as_deref()) {
                 (Some(id), Some(name)) => {
-                    format!(" for install ID '{id}' and topology '{name}'")
+                    format!(" for install ID '{id}' and profile package '{name}'")
                 }
                 (Some(id), None) => format!(" for install ID '{id}'"),
-                (None, Some(name)) => format!(" for topology '{name}'"),
+                (None, Some(name)) => format!(" for profile package '{name}'"),
                 (None, None) => String::new(),
             };
             finding(
@@ -571,7 +574,7 @@ fn render_human(report: &Json) {
             println!(
                 "install {}: {} ({})",
                 install["install_id"].as_str().unwrap_or("unknown"),
-                install["topology"].as_str().unwrap_or("unknown"),
+                install["profile"].as_str().unwrap_or("unknown"),
                 install["status"].as_str().unwrap_or("unknown"),
             );
         }

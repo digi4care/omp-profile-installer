@@ -237,8 +237,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "omp-topology"
-version = "0.3.0"
+name = "omp-profile"
+version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",

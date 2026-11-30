@@ -31,10 +31,10 @@ A skipped job is not evidence for that domain.
 | Domain | Changed in this PR? | Evidence |
 |---|---|---|
 | Rust sources, Cargo manifests/lockfile, toolchain, `.cargo/`, Rust gate script/workflow |  |  |
-| External legacy catalog package (`topologies/<slug>/`) |  |  |
+| External profile catalog (`profiles/<slug>/`) |  |  |
 | Documentation only |  |  |
 
-<!-- For changed topologies, name each slug and report discovery and dry-run results. -->
+<!-- For changed profiles, name each slug and report discovery and dry-run results. -->
 
 ## Limitations / follow-up
 

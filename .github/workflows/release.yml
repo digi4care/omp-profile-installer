@@ -1,6 +1,6 @@
 # Publishes a signed GitHub Release for the Rust omp-profile CLI.
 #
-# Trigger: push a SemVer tag, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+# Trigger: push the current SemVer tag, e.g. `git tag v0.4.0 && git push origin v0.4.0`.
 # Full maintainer instructions live in RELEASING.md; this header summarizes
 # the trust model.
 #
@@ -8,8 +8,8 @@
 #   - Every release publishes `SHA256SUMS` plus a detached RSA/SHA-256
 #     signature `SHA256SUMS.sig` over that file.
 #   - Only the public half of the release key is committed, at
-#     keys/omp-topology-release-public.pem. The private key lives solely in
-#     the `OMP_TOPOLOGY_RELEASE_PRIVATE_KEY` GitHub Actions secret.
+#     keys/omp-profile-release-public.pem. The private key lives solely in
+#     the `OMP_PROFILE_RELEASE_PRIVATE_KEY` GitHub Actions secret.
 #   - The release job aborts (before anything is published) if the secret is
 #     missing/empty, if the key does not parse, or if the freshly created
 #     signature does not verify against the committed public PEM — which also
@@ -128,8 +128,8 @@ jobs:
           trap 'rm -f "$embedded"' EXIT
           awk '/-----BEGIN PUBLIC KEY-----/{f=1} f{print} /-----END PUBLIC KEY-----/{f=0}' \
             scripts/install-release.sh > "$embedded"
-          cmp "$embedded" keys/omp-topology-release-public.pem || {
-            echo "::error::embedded public key in scripts/install-release.sh does not match keys/omp-topology-release-public.pem" >&2
+          cmp "$embedded" keys/omp-profile-release-public.pem || {
+            echo "::error::embedded public key in scripts/install-release.sh does not match keys/omp-profile-release-public.pem" >&2
             exit 1
           }
 
@@ -141,19 +141,19 @@ jobs:
 
       - name: Sign SHA256SUMS (fail closed on missing/invalid secret)
         env:
-          OMP_TOPOLOGY_RELEASE_PRIVATE_KEY: ${{ secrets.OMP_TOPOLOGY_RELEASE_PRIVATE_KEY }}
+          OMP_PROFILE_RELEASE_PRIVATE_KEY: ${{ secrets.OMP_PROFILE_RELEASE_PRIVATE_KEY }}
         run: |
           set -eu
-          if [ -z "$OMP_TOPOLOGY_RELEASE_PRIVATE_KEY" ]; then
-            echo "::error::OMP_TOPOLOGY_RELEASE_PRIVATE_KEY secret is missing or empty; see RELEASING.md" >&2
+          if [ -z "$OMP_PROFILE_RELEASE_PRIVATE_KEY" ]; then
+            echo "::error::OMP_PROFILE_RELEASE_PRIVATE_KEY secret is missing or empty; see RELEASING.md" >&2
             exit 1
           fi
           umask 077
           tmpkey="$(mktemp)"
           trap 'rm -f "$tmpkey"' EXIT
-          printf '%s\n' "$OMP_TOPOLOGY_RELEASE_PRIVATE_KEY" > "$tmpkey"
+          printf '%s\n' "$OMP_PROFILE_RELEASE_PRIVATE_KEY" > "$tmpkey"
           if ! openssl pkey -in "$tmpkey" -noout -check > /dev/null 2>&1; then
-            echo "::error::OMP_TOPOLOGY_RELEASE_PRIVATE_KEY does not contain a valid private key" >&2
+            echo "::error::OMP_PROFILE_RELEASE_PRIVATE_KEY does not contain a valid private key" >&2
             exit 1
           fi
           openssl dgst -sha256 -sign "$tmpkey" -out dist/SHA256SUMS.sig dist/SHA256SUMS
@@ -161,7 +161,7 @@ jobs:
       - name: Verify signature against the committed public key
         run: |
           set -eu
-          if ! openssl dgst -sha256 -verify keys/omp-topology-release-public.pem \
+          if ! openssl dgst -sha256 -verify keys/omp-profile-release-public.pem \
               -signature dist/SHA256SUMS.sig dist/SHA256SUMS; then
             echo "::error::signature verification failed; release aborted before publish" >&2
             exit 1
