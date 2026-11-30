@@ -21,7 +21,7 @@ and signature-verified self-update — with no server to run and no sudo require
 <br><br>
 
 ![Rust](https://img.shields.io/badge/Rust-1.100.0-CE422B?style=flat-square&logo=rust&logoColor=white)
-![omp-profile CLI](https://img.shields.io/badge/omp--profile_CLI-0.4.0-orange?style=flat-square)
+![omp-profile CLI](https://img.shields.io/badge/omp--profile_CLI-0.5.0-orange?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-Linux_x86_64_%7C_macOS-2C5F2E?style=flat-square)
 
