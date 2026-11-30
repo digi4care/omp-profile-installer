@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-30
+
+### Added
+
+- Suggest registered install IDs in shell completion for `status`, `update`,
+  and `remove`.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
