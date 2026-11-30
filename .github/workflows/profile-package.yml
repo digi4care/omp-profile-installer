@@ -32,11 +32,11 @@ jobs:
       # checked out at the workspace root, independent of this root.
       PACKAGE_DIR: ${{ github.workspace }}/${{ inputs.package-root }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: digi4care/omp-profile-installer
           ref: ${{ inputs.installer-ref }}
