@@ -103,7 +103,7 @@ fn help_shows_description_and_version_option() {
 
     let stdout = String::from_utf8(output.stdout).expect("--help output was not UTF-8");
     assert!(
-        stdout.contains("Install and manage OMP profiles"),
+        stdout.contains("Install and manage OMP profile packages"),
         "--help omitted the command description: {stdout}"
     );
     assert!(
@@ -205,11 +205,21 @@ fn cli_guidance_install_help_documents_alias_wrapper_profile_requirement() {
     assert!(output.status.success(), "install --help failed: {output:?}");
     let stdout = String::from_utf8(output.stdout).expect("help output was not UTF-8");
     let lower = stdout.to_ascii_lowercase();
+    let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         lower.contains("requires --target-profile")
             && lower.contains("omp-managed executable alias wrapper to create")
             && lower.contains("independent of the registry install id"),
         "install help did not document OMP-managed alias-wrapper naming and its independent registry install ID:\n{stdout}"
+    );
+    assert!(
+        normalized.contains("install a profile package into an omp agent dir")
+            && normalized.contains("omp target profile to install into")
+            && normalized.contains("profile package config into the active config.yml")
+            && normalized
+                .contains("selected profile package's declared manifest version to match exactly")
+            && normalized.contains("profile (the profile package wins)"),
+        "install help did not distinguish the profile package, OMP target profile, package version/config, and precedence:\n{stdout}"
     );
     assert!(
         stdout.contains("--target-profile") && stdout.contains("--agent-dir"),
@@ -306,8 +316,9 @@ fn install_dry_run_reports_omp_alias_wrapper_without_creating_it() {
         "install --dry-run created installer state"
     );
     assert!(
-        stdout
-            .contains("Would ask OMP to create the alias wrapper 'demo-alias' for profile 'demo'"),
+        stdout.contains(
+            "Would ask OMP to create the alias wrapper 'demo-alias' for OMP target profile 'demo'",
+        ),
         "dry-run omitted the planned OMP alias-wrapper creation: {stdout}"
     );
 }

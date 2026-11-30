@@ -10,7 +10,7 @@
 //! prior values. Rollback undoes only what the run actually changed,
 //! re-verifying the live bytes first. Complexity: planning is O(S + F)
 //! for S overlay bytes and F tracked files (one read and one hash per
-//! candidate), the merge is O(profile config size), and rollback is
+//! candidate), the merge is O(profile package config size), and rollback is
 //! O(files written this run).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -42,7 +42,7 @@ fn not_found_io() -> std::io::Error {
 /// `symlinks::read_pinned` does not apply to them: it is strict for
 /// resolved install targets and returns `Ok(None)` for a path under a
 /// configured root that is not pinned, which would silently treat the
-/// profile config as empty and lose both its values and the type-conflict
+/// profile package config as empty and lose both its values and the type-conflict
 /// detection. An absent file is `Ok(None)`, matching the pre-pin behavior.
 fn read_source_config(path: &Path) -> Result<Option<Vec<u8>>, CliError> {
     if !fsx::lexists(path) {
@@ -82,8 +82,8 @@ pub struct InstallOptions<'a> {
     /// recovery markers so a sibling install's rollback snapshot is never
     /// cleared.
     pub install_id: Option<&'a str>,
-    /// Exact profile metadata version assertion: when given, the
-    /// resolved profile's declared `version` must equal this version
+    /// Exact profile package metadata version assertion: when given, the
+    /// resolved profile package's declared `version` must equal this version
     /// exactly (never a range, never compared against a recorded
     /// version), checked before any target or registry mutation.
     pub expected_version: Option<&'a semver::Version>,
@@ -151,7 +151,7 @@ fn validate_manifest_hashes(manifest: &Option<Json>) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Refuse incompatible scalar/map pairings between the profile config
+/// Refuse incompatible scalar/map pairings between the profile package config
 /// model and the active config model. Shared by `preflight_config_types`
 /// and `run` so the lock-free preflight and the locked revalidation
 /// reject with the identical message.
@@ -195,7 +195,7 @@ fn refuse_replace_over_sibling_ownership(
 /// check under the lock, so it must refuse here for the update to leave
 /// both the registry and the target untouched; `run` still re-checks
 /// under the lock so ownership recorded in between fails closed. A
-/// symlinked or absent profile config plans no replacement (`run`
+/// symlinked or absent profile package config plans no replacement (`run`
 /// refuses the symlink with its own wording), so there is nothing a
 /// sibling could lose.
 pub fn preflight_replace_ownership(
@@ -219,7 +219,7 @@ pub fn preflight_replace_ownership(
 /// behind. `run` repeats the check under the lock before mutating, so a
 /// config edited between preflight and lock acquisition still fails
 /// closed. Config shapes `run` refuses with their own messages (symlink
-/// or non-file configs, symlinked profile configs) pass here so those
+/// or non-file configs, symlinked profile package configs) pass here so those
 /// refusals keep their exact wording.
 pub fn preflight_config_types(
     profile_root: &Path,
@@ -235,9 +235,9 @@ pub fn preflight_config_types(
     }
     let package_model = match read_source_config(&package_config_path)? {
         Some(bytes) => {
-            let doc = yamlwork::parse_config(&bytes, "profile config")?;
+            let doc = yamlwork::parse_config(&bytes, "profile package config")?;
             yamlwork::migrate(&doc);
-            yamlwork::model_of(&doc, "profile config")?
+            yamlwork::model_of(&doc, "profile package config")?
         }
         None => Value::Map(BTreeMap::new()),
     };
@@ -554,8 +554,8 @@ pub fn validate_declared_version(
 ) -> Result<semver::Version, CliError> {
     let declared_version = semver::Version::parse(declared).map_err(|err| {
         CliError::Profile(format!(
-            "profile '{profile}' declares version '{declared}' in {}, which \
-             is not valid SemVer ({err}); fix the profile's config.yml \
+            "profile package '{profile}' declares version '{declared}' in {}, which \
+             is not valid SemVer ({err}); fix the package's config.yml \
              before installing",
             metadata_path.display(),
         ))
@@ -564,7 +564,7 @@ pub fn validate_declared_version(
         && *expected != declared_version
     {
         return Err(CliError::Usage(format!(
-            "refusing to install: requested version {expected} but profile \
+            "refusing to install: requested version {expected} but profile package \
              '{profile}' declares version {declared_version} in {}; pass the \
              declared version or drop --version to accept it",
             metadata_path.display(),
@@ -609,7 +609,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let package_config_path = profile_dir.join("agent").join(yamlwork::CONFIG_NAME);
     if fsx::is_symlink(&package_config_path) {
         return Err(CliError::Profile(format!(
-            "profile config '{}' is a symlink; refusing",
+            "profile package config '{}' is a symlink; refusing",
             package_config_path.display()
         )));
     }
@@ -621,9 +621,9 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let (package_doc, package_model, package_config_raw) =
         match read_source_config(&package_config_path)? {
             Some(bytes) => {
-                let doc = yamlwork::parse_config(&bytes, "profile config")?;
+                let doc = yamlwork::parse_config(&bytes, "profile package config")?;
                 yamlwork::migrate(&doc);
-                let model = yamlwork::model_of(&doc, "profile config")?;
+                let model = yamlwork::model_of(&doc, "profile package config")?;
                 (Some(doc), model, Some(bytes))
             }
             None => (None, Value::Map(BTreeMap::new()), None),
@@ -1218,7 +1218,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut config_created_by_run = false;
     // Candidate mode: an update refreshed an installer-created active
     // config (still byte-identical to the recorded creation bytes) with
-    // the changed profile config, instead of publishing a candidate.
+    // the changed profile package config, instead of publishing a candidate.
     let mut config_refreshed_by_run = false;
     let mut dropped_leafs: Vec<Vec<String>> = Vec::new();
     // Leafs the target-profile precedence keeps out of package
@@ -1246,7 +1246,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
             if original_config.is_none() && existing_manifest.is_none() {
                 // Initial install: the active config is created from the
-                // profile config only when absent. Serialize the already
+                // profile package config only when absent. Serialize the already
                 // migrated profile document — exactly like merge mode does
                 // for an absent config — so the first-install spellings are
                 // unambiguous YAML 1.2 (`true`, not `on`) and a reinstall
@@ -1258,7 +1258,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     merged_bytes = Some(doc.to_string().into_bytes());
                     config_created_by_run = true;
                 } else if let Some(raw) = &package_config_raw {
-                    // An empty profile config still materializes an
+                    // An empty profile package config still materializes an
                     // empty active file.
                     merged_bytes = Some(raw.clone());
                     config_created_by_run = true;
@@ -1284,7 +1284,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             // An active config the installer created and
                             // the user has not since edited is owned by
                             // the installer, not the user: a changed
-                            // profile config refreshes it in place, so a
+                            // profile package config refreshes it in place, so a
                             // config-only source drift stays updatable
                             // with a plain update. Only a divergence from
                             // the recorded creation bytes proves a user
@@ -1326,7 +1326,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             if created_config_unedited {
                                 // Serialize exactly like the creation
                                 // branch (migrated document, not the raw
-                                // bytes) so an unchanged profile config
+                                // bytes) so an unchanged profile package config
                                 // still hashes to the live file and the
                                 // run stays a no-op.
                                 let refreshed: Vec<u8> = if !package_empty {
@@ -1371,7 +1371,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                                 candidate_action = Some(CandidateAction::Publish(bytes));
                             } else {
                                 // Unchanged owned candidate, unchanged
-                                // profile config: no action, but the
+                                // profile package config: no action, but the
                                 // recorded hash must survive in the
                                 // manifest so later runs keep recognizing
                                 // the candidate as installer-owned.
@@ -1961,7 +1961,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         && !manifest_changed
     {
         out.push(format!(
-            "profile '{}' is already up to date in {}",
+            "profile package '{}' is already up to date in {}",
             opts.profile,
             agent_dir.display()
         ));
@@ -2354,7 +2354,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
 
     out.push(format!(
-        "installed profile '{}' into {}",
+        "installed profile package '{}' into {}",
         opts.profile,
         agent_dir.display()
     ));
@@ -2370,7 +2370,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     }
     if planned_replace.is_some() {
         out.push(format!(
-            "replaced {} with the profile config; the previous config is \
+            "replaced {} with the profile package config; the previous config is \
              retained in the ownership manifest as a backup",
             yamlwork::CONFIG_NAME
         ));

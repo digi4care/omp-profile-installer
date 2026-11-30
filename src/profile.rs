@@ -150,8 +150,8 @@ pub fn profile_metadata(profile_dir: &Path) -> Result<Value, CliError> {
         )));
     }
     let bytes = std::fs::read(&meta_path).map_err(|err| io_err(&meta_path, err))?;
-    let doc = yamlwork::parse_config(&bytes, "profile metadata")?;
-    let model = yamlwork::migrated_model(&doc, "profile metadata")?;
+    let doc = yamlwork::parse_config(&bytes, "profile package metadata")?;
+    let model = yamlwork::migrated_model(&doc, "profile package metadata")?;
     Ok(model)
 }
 
@@ -167,7 +167,7 @@ pub fn find_profile(
 ) -> Result<PathBuf, CliError> {
     if !is_slug(name) {
         return Err(CliError::Usage(format!(
-            "invalid profile name '{name}': expected a simple slug like \
+            "invalid profile package name '{name}': expected a simple slug like \
              'digital-product-studio'"
         )));
     }
@@ -178,7 +178,7 @@ pub fn find_profile(
             let profile_dir = profiles_dir.join(name);
             if fsx::is_symlink(&profile_dir) {
                 return Err(CliError::Profile(format!(
-                    "profile '{name}' resolves to a symlinked directory ({}); \
+                    "profile package '{name}' resolves to a symlinked directory ({}); \
                      refusing to follow it, remove the link and retry",
                     profile_dir.display()
                 )));
@@ -188,7 +188,7 @@ pub fn find_profile(
                     Some(dir) => dir,
                     None => {
                         return Err(CliError::Usage(format!(
-                            "unknown profile '{name}' (looked in {})",
+                            "unknown profile package '{name}' (looked in {})",
                             profiles_dir.display()
                         )));
                     }
@@ -200,7 +200,7 @@ pub fn find_profile(
         }
         SourceLayout::Missing => {
             return Err(CliError::Usage(format!(
-                "unknown profile '{name}': source {} contains neither a \
+                "unknown profile package '{name}': source {} contains neither a \
                  root config.yml package nor a profiles/ catalog",
                 tree_root.display()
             )));
@@ -221,13 +221,13 @@ pub fn find_profile(
     };
     if declared != name {
         return Err(CliError::Profile(format!(
-            "profile source declares name '{declared}', not '{name}'"
+            "profile package source declares name '{declared}', not '{name}'"
         )));
     }
     if require_installable && !matches!(model_field(&meta, "installable"), Some(Value::Bool(true)))
     {
         return Err(CliError::Usage(format!(
-            "profile '{name}' is not installable"
+            "profile package '{name}' is not installable"
         )));
     }
     Ok(profile_dir)
@@ -375,7 +375,7 @@ pub fn source_overlay_paths(profile_dir: &Path) -> Result<Vec<(String, PathBuf)>
     let agent_root = profile_dir.join("agent");
     if fsx::is_symlink(&agent_root) {
         return Err(CliError::Profile(format!(
-            "profile overlay root {} is a symlink; refusing to follow it, \
+            "profile package overlay root {} is a symlink; refusing to follow it, \
              remove the link and retry",
             agent_root.display()
         )));
@@ -393,7 +393,7 @@ pub fn source_overlay_paths(profile_dir: &Path) -> Result<Vec<(String, PathBuf)>
             let file_type = entry.file_type().map_err(|err| io_err(&path, err))?;
             if file_type.is_symlink() {
                 return Err(CliError::Profile(format!(
-                    "profile overlay contains an unsafe source path: {} \
+                    "profile package overlay contains an unsafe source path: {} \
                      (symlinks are not installable)",
                     path.strip_prefix(&agent_root)
                         .map(|rel| rel.display().to_string())
@@ -424,7 +424,7 @@ pub fn source_overlay_paths(profile_dir: &Path) -> Result<Vec<(String, PathBuf)>
             // one entry.
             let part = component.as_os_str().to_str().ok_or_else(|| {
                 CliError::Profile(format!(
-                    "profile overlay contains a non-UTF-8 file name, \
+                    "profile package overlay contains a non-UTF-8 file name, \
                      which cannot be addressed safely: {}",
                     path.display()
                 ))
@@ -439,7 +439,7 @@ pub fn source_overlay_paths(profile_dir: &Path) -> Result<Vec<(String, PathBuf)>
         // rejected as well.
         if !fsx::safe_rel(&rel) {
             return Err(CliError::Profile(format!(
-                "profile overlay contains an unsafe source path: {rel}"
+                "profile package overlay contains an unsafe source path: {rel}"
             )));
         }
         files.push((rel, path));

@@ -6,7 +6,7 @@ This is a minimal, general-purpose OMP instruction overlay that demonstrates an 
 
 ## Installer
 
-To install this profile, use [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer), which provides the `omp-profile` command. Follow its README for installation instructions.
+To install this package into an OMP target profile, use [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer), which provides the `omp-profile` command. Follow its README for installation instructions.
 
 The rules tell an agent to follow repository instructions, stay within the user's requested scope, and verify completed work with relevant focused checks.
 
@@ -31,9 +31,9 @@ omp-profile install --profile omp-profile-example \
 
 This command is a validation check only: it changes no profile state, and its `--agent-dir` points at a temporary directory that the `trap` above removes when the shell exits. Review the reported file set to confirm the package resolves and plans correctly; do not treat this command as an installation.
 
-## Install the profile
+## Install the package into an OMP target profile
 
-To install for real, target a persistent OMP profile instead of a temporary directory. A named profile keeps the example isolated from your other profiles:
+To install for real, target a persistent OMP target profile instead of a temporary directory. A named profile keeps the example isolated from your other profiles:
 
 ```sh
 omp-profile install --profile omp-profile-example \
@@ -46,6 +46,6 @@ Omit `--target-profile example` to install into your currently active profile in
 
 ## Adapting this package
 
-For a new profile, change the package slug, description, and version in `config.yml`; replace `agent/RULES.md` with the profile's actual instructions; and add a dated version entry to `CHANGELOG.md` beside `config.yml`. Keep profile-specific design records in the profile repository's own `docs/` directory, outside the installed `agent/` payload.
+For a new profile package, change the package slug, description, and version in `config.yml`; replace `agent/RULES.md` with the package's actual instructions; and add a dated version entry to `CHANGELOG.md` beside `config.yml`. Keep profile-specific design records in the profile repository's own `docs/` directory, outside the installed `agent/` payload.
 
 When publishing a profile repository, set its GitHub topics to `omp-profiles` and `omp-profile` so it can be found through periodic searches for those topics. These are GitHub repository topics, not `config.yml` tags.

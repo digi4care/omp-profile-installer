@@ -908,11 +908,17 @@ pub fn overlay_digest(profile_dir: &Path) -> Result<String, CliError> {
         "/config.yml",
         &metadata_path,
         &mut buffer,
-        "profile metadata file",
+        "profile package metadata file",
     )?;
     let files = profile::source_overlay_paths(profile_dir)?;
     for (rel, path) in &files {
-        hash_framed_file(&mut hasher, rel, path, &mut buffer, "profile overlay file")?;
+        hash_framed_file(
+            &mut hasher,
+            rel,
+            path,
+            &mut buffer,
+            "profile package overlay file",
+        )?;
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);

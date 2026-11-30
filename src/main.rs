@@ -2,7 +2,7 @@
 //!
 //! Subcommands:
 //!
-//! * `list` — list installable profiles from an explicit `--source`.
+//! * `list` — list installable profile packages from an explicit `--source`.
 //! * `install` — merge a profile package into an OMP agent directory and
 //!   register the install under a stable install ID.
 //! * `remove` — remove a profile package, restoring prior config values,
@@ -64,12 +64,12 @@ use crate::source::{ProfileSource, SourceCheckout};
 /// referenced by the registry (the same bound `update.rs` uses).
 const CACHE_KEEP_UNREFERENCED: usize = 10;
 
-/// Install and manage OMP profiles.
+/// Install and manage OMP profile packages.
 #[derive(Parser)]
 #[command(
     name = "omp-profile",
     version,
-    about = "Install and manage OMP profiles",
+    about = "Install and manage OMP profile packages",
     long_about = None
 )]
 struct Cli {
@@ -79,11 +79,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List installable profiles
+    /// List installable profile packages
     List(ListArgs),
-    /// Install a profile into an OMP agent dir and register the install
+    /// Install a profile package into an OMP agent dir and register the install
     Install(InstallArgs),
-    /// Remove a profile, restoring prior config values
+    /// Remove a profile package, restoring prior config values
     Remove(RemoveArgs),
     /// List OMP target profiles and registry-managed installs
     Profiles(ProfilesArgs),
@@ -148,20 +148,22 @@ struct InstallArgs {
     /// Explicit skills root: only skills/* install there
     #[arg(long)]
     skills_dir: Option<String>,
-    /// Merge the profile config into the active config.yml, preserving
+    /// Merge the profile package config into the active config.yml, preserving
     /// target-profile values (this command only; never remembered)
     #[arg(long, conflicts_with = "config_replace")]
     config_merge: bool,
-    /// Replace the active config.yml with the profile config, keeping a
+    /// Replace the active config.yml with the profile package config, keeping a
     /// backup for remove (this command only; never remembered)
     #[arg(long)]
     config_replace: bool,
     /// Merge precedence when the target profile and profile package set the
-    /// same key: target-profile (default) or profile; requires --config-merge
+    /// same key: target-profile (default) or profile (the profile package
+    /// wins); requires --config-merge
     #[arg(long, value_name = "WHEN", requires = "config_merge")]
     config_precedence: Option<String>,
-    /// Require the resolved profile's declared version to match exactly;
-    /// never a range, and never compared against the recorded version.
+    /// Require the selected profile package's declared manifest version to
+    /// match exactly; never a range, and never compared against the recorded
+    /// version.
     /// Parsed as strict SemVer, so an invalid value is rejected before
     /// any source resolution or state/target access.
     #[arg(long, value_name = "VERSION", value_parser = parse_semver)]
@@ -250,22 +252,24 @@ struct UpdateArgs {
     /// a successful update
     #[arg(long)]
     source: Option<String>,
-    /// Require the resolved profile's declared version to match exactly;
-    /// never a range, and never compared against the recorded version.
+    /// Require the selected profile package's declared manifest version to
+    /// match exactly; never a range, and never compared against the recorded
+    /// version.
     /// Parsed as strict SemVer, so an invalid value is rejected before
     /// any source resolution or state access.
     #[arg(long, value_name = "VERSION", value_parser = parse_semver)]
     version: Option<semver::Version>,
-    /// Merge the profile config into the active config.yml for this
+    /// Merge the profile package config into the active config.yml for this
     /// update only (never remembered)
     #[arg(long, conflicts_with = "config_replace")]
     config_merge: bool,
-    /// Replace the active config.yml with the profile config for this
+    /// Replace the active config.yml with the profile package config for this
     /// update only (never remembered)
     #[arg(long)]
     config_replace: bool,
     /// Merge precedence when the target profile and profile package set the
-    /// same key: target-profile (default) or profile; requires --config-merge
+    /// same key: target-profile (default) or profile (the profile package
+    /// wins); requires --config-merge
     #[arg(long, value_name = "WHEN", requires = "config_merge")]
     config_precedence: Option<String>,
     /// Plan only: ephemeral checkout, no registry/cache/target writes
@@ -1127,7 +1131,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             && let Some(shell_alias) = args.alias.as_deref()
         {
             out.push(format!(
-                "Would ask OMP to create the alias wrapper '{shell_alias}' for profile '{profile}'"
+                "Would ask OMP to create the alias wrapper '{shell_alias}' for OMP target profile '{profile}'"
             ));
         }
         return finish("install", args.json, out, 0);
@@ -1356,7 +1360,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
             }
             _ => {
                 return Err(CliError::Usage(format!(
-                    "multiple install IDs ({}) target {} for profile \
+                    "multiple install IDs ({}) target {} for profile package \
                          '{profile}'; pass --install-id NAME to select one",
                     matching_install_ids.join(", "),
                     agent_dir.display()
@@ -1447,7 +1451,7 @@ fn cmd_remove(args: &RemoveArgs) -> Result<i32, CliError> {
     }
     if args.dry_run {
         out.push(format!(
-            "dry-run: would remove '{profile}' from {}",
+            "dry-run: would remove profile package '{profile}' from {}",
             agent_dir.display()
         ));
         return finish("remove", args.json, out, 0);
@@ -1768,7 +1772,7 @@ fn emit_unmanaged(
         }
         match &manifest_profile {
             Some(profile) => {
-                println!("manifest profile: {profile}");
+                println!("manifest profile package: {profile}");
                 println!("registry install ID: none");
             }
             None => println!(
@@ -1829,7 +1833,7 @@ fn emit_status(report: &status::AliasStatus, json: bool) -> Result<i32, CliError
                 "partial"
             }
         );
-        println!("profile: {}", report.profile);
+        println!("profile package: {}", report.profile);
         println!("agent dir: {}", report.agent_dir.display());
         if let Some(profile) = &report.target_profile {
             println!("target profile: {profile}");

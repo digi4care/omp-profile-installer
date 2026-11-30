@@ -17,8 +17,8 @@
 //! their historical boolean meaning while injected values use unambiguous
 //! 1.2 spellings (`true`).
 //!
-//! Complexity: the merge walks the profile config once, O(T) for T the
-//! profile config size, and each edit is a targeted CST splice, O(depth of
+//! Complexity: the merge walks the profile package config once, O(T) for T the
+//! profile package config size, and each edit is a targeted CST splice, O(depth of
 //! the edited path). There is no re-serialization of untouched content and
 //! no repeated scanning of the user document.
 
@@ -30,8 +30,8 @@ use yaml_edit::{Document, Mapping, ScalarType, ScalarValue, YamlNode, YamlValue}
 use crate::error::CliError;
 use crate::value::{self, Value};
 
-/// Name of the agent config file in both the profile overlay and the
-/// target agent directory.
+/// Name of the agent config file in both the profile package's
+/// `agent/` payload and the target agent directory.
 pub const CONFIG_NAME: &str = "config.yml";
 
 /// Parse exactly one YAML document that must be a mapping (or empty/null,
@@ -90,7 +90,7 @@ fn key_text(node: &YamlNode) -> Result<String, CliError> {
         .map(|scalar| ScalarValue::from_scalar(scalar).value().to_string())
         .ok_or_else(|| {
             CliError::Profile(
-                "profile config contains a non-scalar mapping key, which \
+                "profile package config contains a non-scalar mapping key, which \
                  the installer cannot merge"
                     .to_string(),
             )
@@ -113,7 +113,7 @@ fn check_mapping_keys(mapping: &Mapping) -> Result<(), CliError> {
             == Some(ScalarType::String);
         if !is_string {
             return Err(CliError::Profile(
-                "profile config contains a non-string mapping key, \
+                "profile package config contains a non-string mapping key, \
                  which the installer cannot merge without changing \
                  its type"
                     .to_string(),
@@ -204,7 +204,7 @@ fn set_value(
     }
 }
 
-/// Merge the profile config over the user config document, in place.
+/// Merge the profile package config over the user config document, in place.
 ///
 /// `profile` must already be YAML 1.2-migrated; its nodes are grafted into
 /// `user`. `user_model` is the semantic model of the user config. Returns
@@ -307,7 +307,7 @@ fn merge_level(
             } else {
                 let plain = plain_value(&value_node).ok_or_else(|| {
                     CliError::Profile(format!(
-                        "profile config value '{}' is not mergeable",
+                        "profile package config value '{}' is not mergeable",
                         path.join(".")
                     ))
                 })?;

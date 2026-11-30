@@ -524,10 +524,10 @@ fn inspect_unregistered_manifest(
                 .push(item);
             let detail = match (install_id, manifest_profile.as_deref()) {
                 (Some(id), Some(name)) => {
-                    format!(" for install ID '{id}' and profile '{name}'")
+                    format!(" for install ID '{id}' and profile package '{name}'")
                 }
                 (Some(id), None) => format!(" for install ID '{id}'"),
-                (None, Some(name)) => format!(" for profile '{name}'"),
+                (None, Some(name)) => format!(" for profile package '{name}'"),
                 (None, None) => String::new(),
             };
             finding(

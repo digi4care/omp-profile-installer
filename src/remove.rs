@@ -208,14 +208,14 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         None => {
             if opts.dry_run {
                 out.push(format!(
-                    "dry-run: profile '{}' is not installed in {}; nothing to remove",
+                    "dry-run: profile package '{}' is not installed in {}; nothing to remove",
                     opts.profile,
                     agent_dir.display()
                 ));
                 return Ok(0);
             }
             return Err(CliError::Usage(format!(
-                "profile '{}' is not installed in {} (no ownership \
+                "profile package '{}' is not installed in {} (no ownership \
                  manifest found)",
                 opts.profile,
                 agent_dir.display()
@@ -1521,7 +1521,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         ));
     }
     out.push(format!(
-        "removed profile '{}' from {}",
+        "removed profile package '{}' from {}",
         opts.profile,
         agent_dir.display()
     ));

@@ -3492,7 +3492,7 @@ fn cli_guidance_status_distinguishes_manifest_from_registry_install_id() {
     assert_success(&output);
     let status = output_text(&output);
     assert!(
-        status.contains("manifest profile: digital-product-studio"),
+        status.contains("manifest profile package: digital-product-studio"),
         "status did not identify the profile manifest:\n{status}"
     );
     assert!(
@@ -3504,8 +3504,8 @@ fn cli_guidance_status_distinguishes_manifest_from_registry_install_id() {
         "status omitted the resolved target path:\n{status}"
     );
     assert!(
-        status.contains("profile: manifest-only"),
-        "status omitted the selected profile:\n{status}"
+        status.contains("target profile: manifest-only"),
+        "status omitted the target profile:\n{status}"
     );
 }
 
