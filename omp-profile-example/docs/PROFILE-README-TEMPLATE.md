@@ -90,8 +90,10 @@ omp-profile install --profile "$PROFILE_SLUG" \
 
 ## Updating
 
-After publishing a higher version to the profile's source, check whether an
-update is available and update the existing installation:
+After publishing a higher version to the recorded source, check whether the
+source has changed, then update the existing installation. `status` reports
+source freshness, not whether the package version is higher; verify the
+version declared in the source `config.yml`.
 
 ```sh
 omp-profile status --install-id <install-id>
@@ -99,7 +101,9 @@ omp-profile update --install-id <install-id> --version <new-version>
 ```
 
 The update uses the source recorded for the existing installation by default.
-It refuses older versions and does not create a new installation.
+`--version` asserts the exact package version to install. The installer refuses
+older versions and updates the existing installation; it does not create a
+new installation.
 
 ## Versioning
 
