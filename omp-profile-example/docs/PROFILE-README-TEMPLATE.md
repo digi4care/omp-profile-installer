@@ -37,11 +37,9 @@ or list that repository through its topic search. The additional topic
 <One or two sentences: what the profile is and the problem it solves, drawn
 from `config.yml` `description`.>
 
-## When to choose it
+## Intended use
 
-<The concrete situations this profile fits, and — just as important — when
-to pick a different profile instead. Name the difference from the closest
-existing profile so users and agents do not have to diff them.>
+<Describe who this profile is for, the situations it supports, and the tasks it is designed to help with. Explain what it adds or changes for the people and agents using it. Base the description on the profile's actual files and behavior.>
 
 ## Roles
 
@@ -89,6 +87,19 @@ omp-profile install --profile "$PROFILE_SLUG" \
 
 <Note any profile-specific install considerations: required `--target-profile`,
 `--skills-dir`, or follow-up configuration. Omit if none.>
+
+## Updating
+
+After publishing a higher version to the profile's source, check whether an
+update is available and update the existing installation:
+
+```sh
+omp-profile status --install-id <install-id>
+omp-profile update --install-id <install-id> --version <new-version>
+```
+
+The update uses the source recorded for the existing installation by default.
+It refuses older versions and does not create a new installation.
 
 ## Versioning
 
