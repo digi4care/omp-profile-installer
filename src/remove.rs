@@ -203,6 +203,17 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     } else {
         Some(registry::RegistryLock::acquire(state_anchor)?)
     };
+    // Lock acquisition migrates a legacy `omp-topology` root into the
+    // current namespace; re-root the manifest path computed before the
+    // lock so the ownership comparison and the descriptor-relative
+    // manifest removal below match paths recomputed under the migrated
+    // root. Dry runs hold no lock and never migrate, so their path stays
+    // in the served namespace.
+    let manifest_path = if opts.dry_run {
+        manifest_path
+    } else {
+        state::rebase_state_path(&manifest_path, state_anchor)?
+    };
     let manifest = match state::load_manifest_at(&manifest_path, state_anchor)? {
         Some(manifest) => manifest,
         None => {

@@ -10,13 +10,13 @@
 //! `--agent-dir` locations. Output is deterministically sorted.
 //!
 //! Target resolution maps CLI flags to an agent directory: an explicit
-//! `--profile NAME` is resolved by `omp --profile NAME config path` (argv
-//! array, no shell), an explicit `--agent-dir` is expanded and canonical
-//! like every other path in this installer, and the ambient default is
-//! `omp config path` with the active profile inferred from `OMP_PROFILE`,
-//! then `PI_PROFILE`, defaulting to `default`. Real `omp` creates a
-//! missing profile directory when answering `config path`; read-only
-//! commands (`status`, `install --dry-run`) resolve through
+//! `--target-profile NAME` is resolved by `omp --profile NAME config path`
+//! (argv array, no shell), an explicit `--agent-dir` is expanded and
+//! canonical like every other path in this installer, and the ambient
+//! default is `omp config path` with the active profile inferred from
+//! `OMP_PROFILE`, then `PI_PROFILE`, defaulting to `default`. Real `omp`
+//! creates a missing profile directory when answering `config path`;
+//! read-only commands (`status`, `install --dry-run`) resolve through
 //! [`resolve_target_read_only`] instead, which never leaves a created
 //! directory behind.
 
@@ -206,28 +206,29 @@ pub fn discover_profiles(state_anchor: &Path) -> Result<Vec<DiscoveredProfile>, 
     merge_registry(discovered, state_anchor)
 }
 
-/// Validate an explicit `--profile` name before it is passed to `omp` or
-/// used as a directory label: rejects empty names, option injection
-/// (leading `-`), and path traversal (`/`, `\`, NUL, `.`/`..` components).
+/// Validate an explicit `--target-profile` name before it is passed to
+/// `omp` or used as a directory label: rejects empty names, option
+/// injection (leading `-`), and path traversal (`/`, `\`, NUL, `.`/`..`
+/// components).
 pub fn validate_profile_name(name: &str) -> Result<(), CliError> {
     if name.is_empty() {
         return Err(CliError::Usage(
-            "--profile name must not be empty".to_string(),
+            "--target-profile name must not be empty".to_string(),
         ));
     }
     if name.starts_with('-') {
         return Err(CliError::Usage(format!(
-            "invalid --profile name '{name}': must not start with '-'"
+            "invalid --target-profile name '{name}': must not start with '-'"
         )));
     }
     if name == "." || name == ".." {
         return Err(CliError::Usage(format!(
-            "invalid --profile name '{name}': reserved path component"
+            "invalid --target-profile name '{name}': reserved path component"
         )));
     }
     if name.contains(['/', '\\', '\0']) {
         return Err(CliError::Usage(format!(
-            "invalid --profile name '{name}': must not contain path separators"
+            "invalid --target-profile name '{name}': must not contain path separators"
         )));
     }
     Ok(())
@@ -301,10 +302,11 @@ pub fn create_profile_alias(profile: &str, alias: &str) -> Result<(), CliError> 
 }
 
 /// The conventional agent directory of a profile under `$HOME/.omp`:
-/// `~/.omp/agent` for the ambient default and `~/.omp/profiles/<name>/agent`
-/// for `--profile NAME` (the same layout [`discover_profiles`] assumes).
-/// `None` when `$HOME` is unset or empty — resolution falls back to
-/// `omp config path` exactly as it always did.
+/// `~/.omp/agent` for the ambient default and
+/// `~/.omp/profiles/<name>/agent` for `--target-profile NAME` (the same
+/// layout [`discover_profiles`] assumes). `None` when `$HOME` is unset or
+/// empty — resolution falls back to `omp config path` exactly as it
+/// always did.
 fn conventional_profile_agent(profile: Option<&str>) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     let home = PathBuf::from(home);
@@ -440,7 +442,8 @@ pub fn active_profile_name() -> String {
 /// How the caller selected the install target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetOrigin {
-    /// Explicit `--profile NAME`, resolved via `omp --profile NAME config path`.
+    /// Explicit `--target-profile NAME`, resolved via
+    /// `omp --profile NAME config path`.
     ExplicitTargetProfile,
     /// Explicit `--agent-dir PATH`; the profile is unknown.
     AgentDirOverride,
@@ -455,7 +458,7 @@ pub enum TargetOrigin {
 pub struct ResolvedTarget {
     /// Agent directory to operate on.
     pub agent_dir: PathBuf,
-    /// Profile name when known: the explicit `--profile`, or the
+    /// Profile name when known: the explicit `--target-profile`, or the
     /// environment-inferred name for the ambient target (`None` for an
     /// explicit `--agent-dir`).
     pub target_profile: Option<String>,
@@ -465,15 +468,15 @@ pub struct ResolvedTarget {
 
 /// Mutually exclusive CLI target selectors.
 pub struct TargetOptions<'a> {
-    /// Explicit `--profile NAME`.
+    /// Explicit `--target-profile NAME`.
     pub target_profile: Option<&'a str>,
     /// Explicit `--agent-dir PATH`.
     pub agent_dir: Option<&'a str>,
 }
 
 /// Resolve the CLI target: explicit profile, explicit agent dir, or the
-/// ambient default. `--profile` and `--agent-dir` together are a usage
-/// error, and a profile name is validated before it reaches `omp`
+/// ambient default. `--target-profile` and `--agent-dir` together are a
+/// usage error, and a profile name is validated before it reaches `omp`
 /// (see [`validate_profile_name`]).
 ///
 /// This is the mutating resolution real installs and removals use: `omp
@@ -499,7 +502,7 @@ fn resolve_target_inner(
 ) -> Result<ResolvedTarget, CliError> {
     if opts.target_profile.is_some() && opts.agent_dir.is_some() {
         return Err(CliError::Usage(
-            "--profile and --agent-dir are mutually exclusive; pass only one".to_string(),
+            "--target-profile and --agent-dir are mutually exclusive; pass only one".to_string(),
         ));
     }
     if let Some(name) = opts.target_profile {

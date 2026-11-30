@@ -910,11 +910,15 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let manifest_slot = manifest_slot_for(&registry_doc, &install_id, &target.agent_dir);
 
     // Real installs from an explicit source cache persistently; dry runs
-    // clone into a temporary directory that SourceCheckout removes on drop.
+    // clone into a temporary directory that SourceCheckout removes on
+    // drop. Migrating here roots the persistent cache in the current
+    // namespace before any lock-triggered legacy migration, so a legacy
+    // `omp-topology` root cannot strand the checkout path beneath it.
+    // Dry runs take the None branch and never migrate.
     let cache_root = if args.dry_run {
         None
     } else {
-        Some(state::state_root(&anchor)?.join("sources"))
+        Some(state::migrate_state_root(&anchor)?.join("sources"))
     };
     let resolved = resolve_source(
         &args.source,

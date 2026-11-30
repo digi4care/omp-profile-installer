@@ -209,10 +209,16 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // The pin moved, the manifest is missing, or a ref override was given:
     // resolve the source. Real runs cache persistently; dry runs clone
     // into a temporary directory that SourceCheckout removes on drop.
+    // Migrating here roots the persistent cache in the current namespace
+    // before the lock below migrates the state root, so a legacy
+    // `omp-topology` root cannot strand the checkout path beneath it.
+    // This only runs when the pin has already been resolved as moved or
+    // overridden, so it is inside the mutating path (dry runs take the
+    // None branch and never migrate).
     let cache_root = if opts.dry_run {
         None
     } else {
-        Some(state::state_root(opts.state_anchor)?.join("sources"))
+        Some(state::migrate_state_root(opts.state_anchor)?.join("sources"))
     };
     let checkout = source::resolve(&spec_text, effective_ref, cache_root.as_deref())?;
     // Capture the resolved commit before anything can fail so every
@@ -511,6 +517,24 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
                 "warning: source cache cleanup deferred while the registry \
                  is busy; it will run on the next successful update"
                     .to_string(),
+            );
+            return Err(err);
+        }
+    };
+
+    // Lock acquisition migrates a legacy `omp-topology` root into the
+    // current namespace; re-root the manifest path computed before the
+    // lock so the ownership comparisons and manifest writes install
+    // performs under the lock match paths recomputed under the migrated
+    // root.
+    let manifest_path = match state::rebase_state_path(&manifest_path, opts.state_anchor) {
+        Ok(path) => path,
+        Err(err) => {
+            prune_source_cache(
+                &source_spec,
+                resolved_commit.as_deref(),
+                opts.state_anchor,
+                out,
             );
             return Err(err);
         }

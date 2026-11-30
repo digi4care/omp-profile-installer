@@ -90,10 +90,13 @@ fn open_state(repo_root: &Path) -> Result<Option<RootFd>, CliError> {
     strict_state_root(&state::state_root(repo_root)?)
 }
 
-/// Pin the state root, creating it (and missing parents, chmodded to
-/// `0o700` like `fsx::makedirs_private`) when absent.
+/// Pin the state root for mutation, creating it (and missing parents,
+/// chmodded to `0o700` like `fsx::makedirs_private`) when absent. A
+/// mutating operation migrates a legacy `omp-topology` root into the
+/// `omp-profile` namespace first ([`state::migrate_state_root`]), so
+/// registry writes and lock files never land in the legacy namespace.
 fn open_state_create(repo_root: &Path) -> Result<RootFd, CliError> {
-    let path = state::state_root(repo_root)?;
+    let path = state::migrate_state_root(repo_root)?;
     RootFd::open_or_create_private(&path).map_err(|err| io_err(&path, err))
 }
 
@@ -240,7 +243,12 @@ pub fn cross_alias_ownership(
         }
         let other_path =
             state::manifest_path_for_slot(agent_dir, state_anchor, alias, entry.manifest_slot)?;
-        if other_path == own_manifest_path {
+        // The caller's own path may predate a lock-triggered migration
+        // of the legacy state namespace, while `other_path` is always
+        // recomputed under the current root; compare with both re-rooted
+        // onto the current namespace so the caller's own manifest is
+        // never mistaken for a sibling's.
+        if state::same_state_path(&other_path, own_manifest_path, state_anchor)? {
             continue;
         }
         let Some(other) = state::load_manifest_at(&other_path, state_anchor)? else {
@@ -426,8 +434,10 @@ pub fn serialize_registry(registry: &Registry) -> Result<Vec<u8>, CliError> {
 /// normally use [`with_registry`], which couples the write to the lock;
 /// this is for callers that already hold a [`RegistryLock`].
 pub fn write_registry(repo_root: &Path, registry: &Registry) -> Result<(), CliError> {
-    let path = registry_path(repo_root)?;
+    // Open (and migrate, when needed) first so the error path names the
+    // current namespace, not a legacy root the migration just renamed.
     let root = open_state_create(repo_root)?;
+    let path = registry_path(repo_root)?;
     root.write_private("registry.json", &serialize_registry(registry)?)
         .map_err(|err| io_err(&path, err))
 }
@@ -444,8 +454,11 @@ pub struct RegistryLock {
 impl RegistryLock {
     /// Acquire the registry lock, waiting at most [`LOCK_TIMEOUT`].
     pub fn acquire(repo_root: &Path) -> Result<RegistryLock, CliError> {
-        let path = lock_path(repo_root)?;
+        // Open (and migrate, when needed) first so the lock-contention
+        // error names the current namespace, not a legacy root the
+        // migration just renamed.
         let root = open_state_create(repo_root)?;
+        let path = lock_path(repo_root)?;
         let start = Instant::now();
         loop {
             let line = format!("pid={} acquired={}\n", std::process::id(), fsx::timestamp());
@@ -551,6 +564,10 @@ pub fn clear_recovery_snapshots(
     alias: Option<&str>,
     include_untagged: bool,
 ) -> Result<usize, CliError> {
+    // Removing recovery markers is a mutation: migrate a legacy root
+    // into the current namespace first, so the removal below and the
+    // agent state path both resolve to the migrated root.
+    state::migrate_state_root(state_anchor)?;
     let state = state::agent_state_dir(agent_dir, state_anchor)?;
     let Some(root) = strict_state_root(&state)? else {
         return Ok(0);
@@ -677,6 +694,10 @@ fn recovery_marker_present(root: &RootFd, snapshot_rel: &str) -> bool {
 /// Complexity: O(N log N) in the number of snapshot directories for the
 /// combined sort.
 pub fn prune_snapshots(agent_dir: &Path, repo_root: &Path, keep: usize) -> Result<(), CliError> {
+    // Pruning removes snapshot directories: migrate a legacy root into
+    // the current namespace first, so the removals below and the agent
+    // state path both resolve to the migrated root.
+    state::migrate_state_root(repo_root)?;
     let state = state::agent_state_dir(agent_dir, repo_root)?;
     let Some(root) = strict_state_root(&state)? else {
         return Ok(());

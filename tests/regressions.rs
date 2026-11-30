@@ -941,6 +941,81 @@ fn install_accepts_full_https_github_source_offline_and_normalizes_identity() {
 }
 
 #[test]
+fn legacy_local_source_digest_survives_config_manifest_rename() {
+    let temp = TestDir::new();
+    let source_root = temp.0.join("source");
+    let agent_dir = temp.0.join("agent");
+    let config = "task:\n  eager: true\n";
+    let overlay = b"legacy rules\n";
+    write_profile(&source_root, PROFILE, config, &[("RULES.md", overlay)]);
+    assert_success(&install_source(
+        &temp,
+        &agent_dir,
+        &source_root,
+        PROFILE,
+        Some("legacy-digest"),
+        false,
+    ));
+
+    // Existing installs framed package metadata as `/topology.yml`; the
+    // current package stores the same bytes in `config.yml`.
+    use sha2::Digest as _;
+    let manifest = fs::read(
+        source_root
+            .join("profiles")
+            .join(PROFILE)
+            .join("config.yml"),
+    )
+    .expect("failed to read package manifest");
+    let mut legacy_hasher = sha2::Sha256::new();
+    legacy_hasher.update(b"/topology.yml");
+    legacy_hasher.update([0]);
+    legacy_hasher.update((manifest.len() as u64).to_le_bytes());
+    legacy_hasher.update(&manifest);
+    legacy_hasher.update([0xff]);
+    for (path, contents) in [
+        ("RULES.md", overlay.as_slice()),
+        ("config.yml", config.as_bytes()),
+    ] {
+        legacy_hasher.update(path.as_bytes());
+        legacy_hasher.update([0]);
+        legacy_hasher.update((contents.len() as u64).to_le_bytes());
+        legacy_hasher.update(contents);
+        legacy_hasher.update([0xff]);
+    }
+    let legacy_digest = format!("{:x}", legacy_hasher.finalize());
+
+    let registry_path = temp.state_home().join("omp-profile/registry.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).expect("failed to read install registry"))
+            .expect("install registry was not valid JSON");
+    registry["aliases"]["legacy-digest"]["overlay_digest"] = serde_json::json!(legacy_digest);
+    fs::write(
+        &registry_path,
+        serde_json::to_vec_pretty(&registry).expect("failed to encode install registry"),
+    )
+    .expect("failed to seed pre-rename overlay digest");
+
+    let status = json_document(&run(
+        &temp,
+        &["status", "--install-id", "legacy-digest", "--json"],
+    ));
+    assert_eq!(
+        status["freshness"]["status"], "up-to-date",
+        "legacy local-source digest was reported as drift after the manifest rename: {status}"
+    );
+
+    let registry: serde_json::Value = serde_json::from_slice(
+        &fs::read(&registry_path).expect("failed to reread install registry"),
+    )
+    .expect("install registry became invalid JSON");
+    assert_eq!(
+        registry["aliases"]["legacy-digest"]["overlay_digest"], legacy_digest,
+        "status changed the persisted legacy digest"
+    );
+}
+
+#[test]
 fn update_preserves_installed_at_for_unchanged_local_source() {
     let temp = TestDir::new();
     let source_root = temp.0.join("source");
@@ -3411,8 +3486,9 @@ fn legacy_profile_state_is_migrated_into_profile_namespace() {
     fs::create_dir(&agent_dir).expect("failed to create agent directory");
 
     // A pre-0.4 install keeps all installer state under the legacy
-    // `omp-topology` namespace; the first command that touches state must
-    // move it, contents and permissions intact, to `omp-profile`.
+    // `omp-topology` namespace. Read-only status must leave it there; the first
+    // successful mutation moves it, contents and permissions intact, to
+    // `omp-profile`.
     let legacy_root = temp.state_home().join("omp-topology");
     fs::create_dir_all(&legacy_root).expect("failed to create legacy state directory");
     let sentinel = legacy_root.join("legacy-sentinel.txt");
@@ -3423,13 +3499,39 @@ fn legacy_profile_state_is_migrated_into_profile_namespace() {
         .expect("failed to set legacy state file permissions");
 
     let status = run_for_agent(&temp, &agent_dir, &["status", "--json"]);
+    assert_success(&status);
     let report = json_document(&status);
     assert_eq!(report["managed"], false);
 
     let profile_root = temp.state_home().join("omp-profile");
     assert!(
+        legacy_root.is_dir(),
+        "read-only status migrated or removed the legacy state directory"
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("read-only status changed legacy state"),
+        b"legacy state\n",
+        "read-only status changed legacy state contents"
+    );
+    assert!(
+        !profile_root.exists(),
+        "read-only status created the current state namespace"
+    );
+
+    let source_root = temp.0.join("source");
+    write_profile(&source_root, PROFILE, "task:\n  eager: true\n", &[]);
+    assert_success(&install_source(
+        &temp,
+        &agent_dir,
+        &source_root,
+        PROFILE,
+        Some("migration"),
+        false,
+    ));
+
+    assert!(
         !legacy_root.exists(),
-        "legacy state directory was not migrated away"
+        "successful install did not migrate the legacy state directory"
     );
     assert_eq!(
         fs::read(profile_root.join("legacy-sentinel.txt"))
@@ -3454,6 +3556,93 @@ fn legacy_profile_state_is_migrated_into_profile_namespace() {
             & 0o777,
         0o600,
         "migration changed the state file permissions"
+    );
+    let registry_path = profile_root.join("registry.json");
+    let registry: serde_json::Value = serde_json::from_slice(
+        &fs::read(&registry_path).expect("successful install did not use current state namespace"),
+    )
+    .expect("current state registry was not valid JSON");
+    assert!(
+        registry["aliases"]["migration"].is_object(),
+        "successful install was not recorded in the current state namespace"
+    );
+}
+
+#[test]
+fn remove_dry_run_does_not_migrate_legacy_state() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create agent directory");
+
+    let legacy_root = temp.state_home().join("omp-topology");
+    fs::create_dir_all(&legacy_root).expect("failed to create legacy state directory");
+    let sentinel = legacy_root.join("legacy-sentinel.txt");
+    fs::write(&sentinel, b"legacy state\n").expect("failed to seed legacy state");
+
+    let remove = run_for_agent(
+        &temp,
+        &agent_dir,
+        &["remove", "--dry-run", "--profile", PROFILE],
+    );
+    assert_success(&remove);
+
+    assert!(
+        legacy_root.is_dir(),
+        "remove --dry-run migrated or removed the legacy state directory"
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("remove --dry-run changed legacy state"),
+        b"legacy state\n",
+        "remove --dry-run changed legacy state contents"
+    );
+    assert!(
+        !temp.state_home().join("omp-profile").exists(),
+        "remove --dry-run created the current state namespace"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_state_symlink_is_refused_without_moving_or_following_target() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create agent directory");
+
+    let state_home = temp.state_home();
+    fs::create_dir_all(&state_home).expect("failed to create state home");
+    let legacy_root = state_home.join("omp-topology");
+    let target = temp.0.join("external-state-target");
+    fs::create_dir_all(&target).expect("failed to create symlink target directory");
+    let sentinel = target.join("legacy-sentinel.txt");
+    fs::write(&sentinel, b"external target\n").expect("failed to seed symlink target");
+    symlink(&target, &legacy_root).expect("failed to create legacy state symlink");
+
+    let status = run_for_agent(&temp, &agent_dir, &["status", "--json"]);
+
+    assert!(
+        fs::symlink_metadata(&legacy_root)
+            .expect("legacy state symlink was removed")
+            .file_type()
+            .is_symlink(),
+        "legacy state symlink was replaced"
+    );
+    assert!(
+        target.is_dir(),
+        "legacy state symlink target was moved or removed"
+    );
+    assert!(
+        !state_home.join("omp-profile").exists(),
+        "symlink target was followed and migrated into the current namespace"
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("legacy state symlink target contents were moved"),
+        b"external target\n",
+        "legacy state symlink target contents were modified"
+    );
+    assert!(
+        !status.status.success(),
+        "status accepted a symlinked legacy state directory\n{}",
+        output_text(&status)
     );
 }
 
@@ -3510,5 +3699,224 @@ fn conflicting_state_namespaces_fail_without_data_loss() {
             .expect("profile state was modified or removed"),
         b"profile state\n",
         "conflict handling changed the profile state"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_root_update_does_not_treat_its_manifest_as_sibling_ownership() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let source_root = temp.0.join("source");
+    let profile_dir = write_profile(
+        &source_root,
+        PROFILE,
+        "owned:\n  value: before\n",
+        &[("RULES.md", b"before\n")],
+    );
+    let source_arg = source_root.to_string_lossy().into_owned();
+    let installed = run_for_agent(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            &source_arg,
+            "--install-id",
+            "legacy-update",
+            "--config-replace",
+        ],
+    );
+    assert_success(&installed);
+
+    fs::write(profile_dir.join("agent/RULES.md"), b"after\n")
+        .expect("failed to change the local package file");
+    fs::write(
+        profile_dir.join("agent/config.yml"),
+        "owned:\n  value: after\n",
+    )
+    .expect("failed to change the local package config");
+
+    let current_root = temp.state_home().join("omp-profile");
+    let legacy_root = temp.state_home().join("omp-topology");
+    fs::rename(&current_root, &legacy_root).expect("failed to restore legacy state namespace");
+
+    let updated = run(
+        &temp,
+        &[
+            "update",
+            "--install-id",
+            "legacy-update",
+            "--config-replace",
+            "--json",
+        ],
+    );
+    assert_success(&updated);
+    assert_eq!(
+        fs::read(agent_dir.join("RULES.md")).expect("updated owned file is missing"),
+        b"after\n",
+        "update did not apply the package file after migrating legacy state"
+    );
+    assert_eq!(
+        fs::read(agent_dir.join("config.yml")).expect("updated config is missing"),
+        b"owned:\n  value: after\n",
+        "update did not replace the package config after migrating legacy state"
+    );
+    let registry: serde_json::Value = serde_json::from_slice(
+        &fs::read(current_root.join("registry.json"))
+            .expect("update removed or failed to migrate the registry"),
+    )
+    .expect("migrated registry was not valid JSON");
+    assert_eq!(
+        registry["aliases"]["legacy-update"]["state"], "installed",
+        "successful update did not retain its installed registry entry"
+    );
+    assert!(
+        !legacy_root.exists(),
+        "successful update left the legacy state namespace in place"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_root_remove_deletes_owned_files_before_unregistering() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let source_root = temp.0.join("source");
+    write_profile(
+        &source_root,
+        PROFILE,
+        "task:\n  eager: true\n",
+        &[("RULES.md", b"owned by package\n")],
+    );
+    assert_success(&install_source(
+        &temp,
+        &agent_dir,
+        &source_root,
+        PROFILE,
+        Some("legacy-remove"),
+        false,
+    ));
+    let owned_file = agent_dir.join("RULES.md");
+    assert!(
+        owned_file.is_file(),
+        "fixture install omitted its owned file"
+    );
+
+    let current_root = temp.state_home().join("omp-profile");
+    let legacy_root = temp.state_home().join("omp-topology");
+    fs::rename(&current_root, &legacy_root).expect("failed to restore legacy state namespace");
+
+    let removed = json_document(&run(
+        &temp,
+        &["remove", "--install-id", "legacy-remove", "--json"],
+    ));
+    assert_eq!(removed["command"], "remove");
+    assert!(
+        !owned_file.exists(),
+        "remove treated the package's own migrated manifest as sibling ownership"
+    );
+    let registry: serde_json::Value = serde_json::from_slice(
+        &fs::read(current_root.join("registry.json"))
+            .expect("remove did not retain the migrated registry document"),
+    )
+    .expect("migrated registry was not valid JSON");
+    assert!(
+        registry["aliases"].get("legacy-remove").is_none(),
+        "remove unregistered or retained state inconsistently while its own manifest remained"
+    );
+    assert!(
+        !legacy_root.exists(),
+        "successful remove left the legacy state namespace in place"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_root_persistent_github_cache_remains_usable_after_migration() {
+    let temp = TestDir::new();
+    let source_root = temp.0.join("source-tree");
+    let cached_source_file = b"original persistent checkout\n";
+    let profile_dir = write_profile(
+        &source_root,
+        PROFILE,
+        "task:\n  eager: true\n",
+        &[("RULES.md", cached_source_file)],
+    );
+    let agent_dir = temp.0.join("agent");
+    let github_url = "https://github.com/owner/repo.git";
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let fake_path = fake_github_git(&temp, github_url, commit);
+    let installed = command(&temp)
+        .env("PATH", &fake_path)
+        .env("OMP_FAKE_GIT_TREE", &source_root)
+        .args([
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            "https://github.com/owner/repo",
+            "--ref",
+            "release-1",
+            "--install-id",
+            "legacy-cache",
+            "--agent-dir",
+        ])
+        .arg(&agent_dir)
+        .arg("--json")
+        .output()
+        .expect("failed to execute offline GitHub install");
+    assert_success(&installed);
+
+    fs::write(
+        profile_dir.join("agent/RULES.md"),
+        b"fresh fetch would have changed this\n",
+    )
+    .expect("failed to distinguish cache reuse from another checkout");
+    let current_root = temp.state_home().join("omp-profile");
+    let legacy_root = temp.state_home().join("omp-topology");
+    let cache_checkout = current_root.join("sources/owner/repo").join(commit);
+    assert!(
+        cache_checkout.join(".omp-topology-checkout").is_file(),
+        "fixture install did not leave a completed persistent source cache"
+    );
+    fs::rename(&current_root, &legacy_root).expect("failed to restore legacy state namespace");
+
+    let updated = command(&temp)
+        .env("PATH", &fake_path)
+        .env("OMP_FAKE_GIT_TREE", &source_root)
+        .args([
+            "update",
+            "--install-id",
+            "legacy-cache",
+            "--ref",
+            "release-1",
+            "--json",
+        ])
+        .output()
+        .expect("failed to execute offline GitHub update");
+    assert_success(&updated);
+    assert_eq!(
+        fs::read(agent_dir.join("RULES.md")).expect("updated cached file is missing"),
+        cached_source_file,
+        "update did not use the persistent checkout already present beneath the legacy root"
+    );
+    assert_eq!(
+        fs::read(
+            current_root
+                .join("sources/owner/repo")
+                .join(commit)
+                .join("profiles")
+                .join(PROFILE)
+                .join("agent/RULES.md"),
+        )
+        .expect("migration lost the persistent checkout contents"),
+        cached_source_file
+    );
+    assert!(
+        !legacy_root.exists(),
+        "successful update left the legacy state namespace in place"
     );
 }

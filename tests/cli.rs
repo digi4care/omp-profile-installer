@@ -2167,8 +2167,10 @@ printf 'COMPREPLY:%s\n' "${COMPREPLY[@]}"
         "Bash did not return the profile candidate for the empty equals-wordbreak value; probe output:\n{stdout}"
     );
     assert!(
-        !stdout.lines().any(|line| line == "COMPREPLY:--profile"),
-        "Bash re-completed the --profile option instead of its empty value; probe output:\n{stdout}"
+        !stdout
+            .lines()
+            .any(|line| line == "COMPREPLY:--target-profile"),
+        "Bash re-completed the --target-profile option instead of its empty value; probe output:\n{stdout}"
     );
 }
 #[test]

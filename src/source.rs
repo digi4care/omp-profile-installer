@@ -877,13 +877,18 @@ pub fn prune_cache(
 /// Deterministic digest of a profile's declared metadata and `agent/`
 /// overlay for drift status.
 ///
-/// The package's own `config.yml` feeds the hash first, framed as the
-/// relative path `/config.yml` — a spelling no overlay file can
-/// collide with, since every overlay relative path must pass
-/// [`fsx::safe_rel`] — so metadata-only version bumps still change the
-/// digest. Every overlay file — sorted by relative path, `config.yml`
-/// included, same safety rules as [`profile::source_agent_files`] —
-/// then feeds `path NUL length contents 0xFF` into the same SHA-256.
+/// The package's own `config.yml` feeds the hash first, framed under the
+/// frozen label `/topology.yml`: that is the spelling installers recorded
+/// before the v0.4 manifest rename, and keeping it means a registry entry
+/// written by an older installer still matches an unchanged package
+/// instead of reporting false drift. The label is a pure domain
+/// separator — it no longer names the on-disk file, and it cannot collide
+/// with an overlay file because every overlay relative path must pass
+/// [`fsx::safe_rel`] and so never begins with `/` — so metadata-only
+/// version bumps still change the digest. Every overlay file — sorted by
+/// relative path, `config.yml` included, same safety rules as
+/// [`profile::source_agent_files`] — then feeds
+/// `path NUL length contents 0xFF` into the same SHA-256.
 /// Contents stream through a fixed-size stack buffer, so digest memory
 /// is O(1) no matter how large the metadata, the overlay, or the largest
 /// file grows; `length` is the file's lstat size recorded in the framing,
@@ -905,7 +910,7 @@ pub fn overlay_digest(profile_dir: &Path) -> Result<String, CliError> {
     let metadata_path = profile_dir.join("config.yml");
     hash_framed_file(
         &mut hasher,
-        "/config.yml",
+        "/topology.yml",
         &metadata_path,
         &mut buffer,
         "profile package metadata file",
@@ -932,14 +937,14 @@ pub fn overlay_digest(profile_dir: &Path) -> Result<String, CliError> {
 /// Hash one source file into `hasher` under the deterministic
 /// `path NUL length contents 0xFF` framing shared by [`overlay_digest`].
 ///
-/// `rel` is the framing path (metadata uses the collision-proof
-/// `/config.yml` spelling; overlay callers pass their `safe_rel`
-/// relative path), `label` names the file class in diagnostics, and
-/// `buffer` is the caller-owned streaming scratch, keeping digest memory
-/// O(1). The file must be a real, non-symlink regular file, and its
-/// streamed byte count must match the lstat size exactly — a file that
-/// shrinks or grows mid-hash fails instead of silently hashing a torn
-/// view.
+/// `rel` is the framing path (metadata uses the frozen, collision-proof
+/// `/topology.yml` label — see [`overlay_digest`] — while overlay callers
+/// pass their `safe_rel` relative path), `label` names the file class in
+/// diagnostics, and `buffer` is the caller-owned streaming scratch,
+/// keeping digest memory O(1). The file must be a real, non-symlink
+/// regular file, and its streamed byte count must match the lstat size
+/// exactly — a file that shrinks or grows mid-hash fails instead of
+/// silently hashing a torn view.
 fn hash_framed_file(
     hasher: &mut sha2::Sha256,
     rel: &str,

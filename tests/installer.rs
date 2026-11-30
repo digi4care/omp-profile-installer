@@ -4565,7 +4565,7 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
     let agent_dir = temp.0.join("agent");
     fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
     let config = agent_dir.join("config.yml");
-    fs::write(&config, "# profile comment\nsettings:\n  eager: profile\n")
+    fs::write(&config, "# profile comment\nsettings:\n  eager: user\n")
         .expect("failed to seed profile config");
     let source = local_profile_source(&temp, "settings:\n  eager: profile\n", &[]);
 

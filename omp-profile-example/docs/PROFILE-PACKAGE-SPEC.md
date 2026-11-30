@@ -100,9 +100,12 @@ Profile repositories are not Rust crates. Their push validation should check the
 
 The v0.4.0 CLI rejects the old `topology.yml` manifest name and
 `topologies/<directory>/` catalog layout, with migration guidance rather than
-silently misreading either layout. Rename the root manifest to `config.yml`
-and the catalog directory to `profiles/` (catalog packages then live at
-`profiles/<name>/config.yml`). New and maintained standalone profiles should
-use the source-root layout specified here.
+silently misreading either layout. Catalog maintainers must rename each
+package manifest from `topology.yml` to `config.yml` — every
+`topologies/<name>/topology.yml` becomes `profiles/<name>/config.yml` — and
+rename the catalog directory from `topologies/` to `profiles/`. Standalone
+packages must rename their repository-root `topology.yml` to `config.yml`.
+New and maintained standalone profiles should use the source-root layout
+specified here.
 
 
