@@ -86,8 +86,28 @@ fn strict_state_root(path: &Path) -> Result<Option<RootFd>, CliError> {
 }
 
 /// Pin the state root for reading: `None` when it does not exist yet.
+///
+/// A concurrent first migration can rename the legacy root into the
+/// current namespace between resolving the served root and pinning it:
+/// the pin then finds the selected legacy root absent even though the
+/// migrated state now lives under the current root, and treating that as
+/// "no registry" would silently drop every registered install. That one
+/// disappearance re-resolves and retries the pin once; a persistent
+/// absence (the re-resolved root is the same path) stays genuine absence,
+/// a re-resolve that finds both namespaces errors fail-closed, and the
+/// retried pin keeps the symlink refusal — the retry never loops.
 fn open_state(repo_root: &Path) -> Result<Option<RootFd>, CliError> {
-    strict_state_root(&state::state_root(repo_root)?)
+    let path = state::state_root(repo_root)?;
+    match strict_state_root(&path)? {
+        Some(root) => Ok(Some(root)),
+        None => {
+            let retry = state::state_root(repo_root)?;
+            if retry == path {
+                return Ok(None);
+            }
+            strict_state_root(&retry)
+        }
+    }
 }
 
 /// Pin the state root for mutation, creating it (and missing parents,

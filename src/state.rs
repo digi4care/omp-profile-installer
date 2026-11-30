@@ -454,14 +454,36 @@ pub fn load_manifest_at(path: &Path, repo_root: &Path) -> Result<Option<Json>, C
     // Pin the state root with the no-symlink-root policy: the agent
     // directory is a configured root, so a symlink swapped in at it
     // fails closed here instead of redirecting the manifest read.
-    let root = match RootFd::open_strict_root(&root_path).map_err(|err| io_err(&root_path, err))? {
-        crate::anchored::StrictRoot::Pinned(root) => Some(root),
-        crate::anchored::StrictRoot::Absent => None,
-        crate::anchored::StrictRoot::Symlink => {
-            return Err(CliError::Profile(format!(
+    let pin = |root_path: &Path| -> Result<Option<RootFd>, CliError> {
+        match RootFd::open_strict_root(root_path).map_err(|err| io_err(root_path, err))? {
+            crate::anchored::StrictRoot::Pinned(root) => Ok(Some(root)),
+            crate::anchored::StrictRoot::Absent => Ok(None),
+            crate::anchored::StrictRoot::Symlink => Err(CliError::Profile(format!(
                 "refusing to continue: the state directory '{}' is a symlink",
                 root_path.display()
-            )));
+            ))),
+        }
+    };
+    let root = match pin(&root_path)? {
+        Some(root) => Some(root),
+        None => {
+            // A concurrent first migration can rename the legacy root
+            // into the current namespace between selecting the served
+            // root above and pinning it: the pin then finds the legacy
+            // root absent even though the migrated manifest now lives
+            // under the current root, and treating that as "no manifest"
+            // would read recorded ownership as absent. That one
+            // disappearance re-resolves and retries the pin once; a
+            // persistent absence (the re-resolved root is the same
+            // path) stays genuine absence, a re-resolve that finds both
+            // namespaces errors fail-closed, and the retried pin keeps
+            // the symlink refusal — the retry never loops.
+            let retry_path = StateRoots::resolve(&state_base()?, repo_root)?.read_root()?;
+            if retry_path == root_path {
+                None
+            } else {
+                pin(&retry_path)?
+            }
         }
     };
     let Some(root) = root else {
