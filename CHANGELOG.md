@@ -4,10 +4,14 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
 ### Added
 
 - Add read-only local host diagnostics with `doctor` and Bash, Fish, and Zsh
   completions that honor the CLI's valid option combinations.
+- Show the installed profile package version in human and JSON `status`
+  output.
 
 ### Changed
 
