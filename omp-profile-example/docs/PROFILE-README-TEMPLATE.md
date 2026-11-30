@@ -105,6 +105,10 @@ The update uses the source recorded for the existing installation by default.
 older versions and updates the existing installation; it does not create a
 new installation.
 
+## For AI agents
+
+Install the `omp-profile` CLI using the [installer instructions](https://github.com/digi4care/omp-profile-installer), then follow the Installation and Updating sections above. Use the source and target profile specified by the user. For updates, identify the correct existing install ID with `omp-profile profiles list`; ask the user if it’s unclear. Preview installs with `--dry-run`, and install or update only when requested.
+
 ## Versioning
 
 This profile follows [Semantic Versioning](https://semver.org): every change
