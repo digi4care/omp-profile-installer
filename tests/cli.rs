@@ -548,10 +548,8 @@ fn registered_install_id_completion_is_scoped_to_management_commands() {
         }
     }
 
-    let install_candidates = complete_cli_candidates(
-        &temp,
-        &["omp-profile", "install", "--install-id", prefix],
-    );
+    let install_candidates =
+        complete_cli_candidates(&temp, &["omp-profile", "install", "--install-id", prefix]);
     assert!(
         expected
             .iter()
