@@ -6734,10 +6734,8 @@ fn status_json_reports_installed_profile_version() {
     let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
     assert_success(&installed);
 
-    let status = run_cli_without_agent_dir(
-        &temp,
-        &["status", "--install-id", install_id, "--json"],
-    );
+    let status =
+        run_cli_without_agent_dir(&temp, &["status", "--install-id", install_id, "--json"]);
     assert_success(&status);
     let status_json: serde_json::Value =
         serde_json::from_slice(&status.stdout).expect("status JSON is invalid");
