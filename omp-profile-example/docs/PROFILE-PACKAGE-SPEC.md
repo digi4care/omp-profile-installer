@@ -37,12 +37,14 @@ for the package to be discoverable. It must declare:
 
 Keep the human-facing README at repository-root `README.md` and optional design records in repository-root `docs/`; neither is part of the installed payload. Keep exactly one `CHANGELOG.md` in the source root beside `config.yml`. The example package source is `omp-profile-example/profile/`, with its sole example manifest at `omp-profile-example/profile/config.yml`.
 
-The repository-root README must explain the profile's purpose, intended users and tasks, installed behavior and additional instructions, prerequisites, limitations, and non-goals. State clearly which files or rules the profile adds and avoid claiming capabilities that are not included in its payload.
+The repository-root README must explain the profile's purpose, intended users and tasks, installed behavior and additional instructions, prerequisites, limitations, and non-goals. State clearly which files or rules the profile adds and avoid claiming capabilities that are not included in its payload. It must also link to the [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer) repository so readers can find the `omp-profile` CLI and its installation instructions.
 
-When publishing a profile repository, set the GitHub repository topics to
-`omp-profiles` and `omp-profile`. These GitHub topics let profiles be found
-through periodic topic searches; they are repository metadata, not tags in
-`config.yml`.
+The profile website still needs to be built. Once available, it will use the
+GitHub topic `omp-profile` to discover repositories. Adding this topic is
+optional: a package remains valid without it, but the website will not find
+or list that repository through its topic search. The additional topic
+`omp-profiles` may also be used to aid discovery. These are GitHub repository
+topics, not tags in `config.yml`.
 
 ## Installed payload and file handling
 
