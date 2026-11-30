@@ -6717,3 +6717,57 @@ fn public_install_status_and_profiles_json_use_install_id_terminology() {
         "profiles JSON exposed the legacy registry alias property: {profiles_json}"
     );
 }
+
+#[test]
+fn status_json_reports_installed_profile_version() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let install_id = "status-version-json";
+    let version = "1.2.3";
+    let source = local_profile_source_with_version(
+        &temp,
+        "fixture: true\n",
+        &[("payload.txt", b"payload")],
+        version,
+    );
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let status = run_cli_without_agent_dir(
+        &temp,
+        &["status", "--install-id", install_id, "--json"],
+    );
+    assert_success(&status);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status.stdout).expect("status JSON is invalid");
+    assert_eq!(
+        status_json["installed_version"], version,
+        "status JSON omitted the installed profile version: {status_json}"
+    );
+}
+
+#[test]
+fn status_human_reports_installed_profile_version() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let install_id = "status-version-human";
+    let version = "1.2.3";
+    let source = local_profile_source_with_version(
+        &temp,
+        "fixture: true\n",
+        &[("payload.txt", b"payload")],
+        version,
+    );
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let status = run_cli_without_agent_dir(&temp, &["status", "--install-id", install_id]);
+    assert_success(&status);
+    let status_text = output_text(&status);
+    assert!(
+        status_text.contains(&format!("installed version: {version}")),
+        "status output omitted the installed profile version:\n{status_text}"
+    );
+}
