@@ -184,7 +184,10 @@ struct RemoveArgs {
     profile: Option<String>,
     /// Install ID selecting the target and profile; mutually exclusive
     /// with --target-profile and --agent-dir
-    #[arg(long = "install-id")]
+    #[arg(
+        long = "install-id",
+        add = clap_complete::engine::ArgValueCompleter::new(completions::complete_install_ids)
+    )]
     install_id: Option<String>,
     /// Target profile (default: the ambient profile)
     #[arg(long)]
@@ -226,7 +229,10 @@ struct ProfilesListArgs {
 struct StatusArgs {
     /// Install ID to report on; mutually exclusive with --target-profile
     /// and --agent-dir
-    #[arg(long = "install-id")]
+    #[arg(
+        long = "install-id",
+        add = clap_complete::engine::ArgValueCompleter::new(completions::complete_install_ids)
+    )]
     install_id: Option<String>,
     /// Report on this target profile's agent directory
     #[arg(long)]
@@ -242,7 +248,10 @@ struct StatusArgs {
 #[derive(Args)]
 struct UpdateArgs {
     /// Stable install ID to update
-    #[arg(long = "install-id")]
+    #[arg(
+        long = "install-id",
+        add = clap_complete::engine::ArgValueCompleter::new(completions::complete_install_ids)
+    )]
     install_id: String,
     /// Ref override (branch, tag, or full 40-hex SHA); GitHub sources only
     #[arg(long = "ref")]

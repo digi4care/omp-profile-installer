@@ -498,6 +498,71 @@ fn hidden_completion_preserves_newline_agent_dir_candidate_bytes() {
     );
 }
 
+fn complete_cli_candidates(temp: &TestDir, words: &[&str]) -> Vec<String> {
+    let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
+    command.args(["__complete", "--"]).args(words);
+    let output = command
+        .output()
+        .expect("failed to execute omp-profile __complete");
+    assert!(
+        output.status.success(),
+        "__complete failed before producing candidates: {output:?}"
+    );
+    output
+        .stdout
+        .split(|byte| *byte == b'\0')
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            String::from_utf8(record.to_vec()).expect("__complete emitted a non-UTF-8 candidate")
+        })
+        .collect()
+}
+
+#[test]
+fn registered_install_id_completion_is_scoped_to_management_commands() {
+    let temp = TestDir::new();
+    let source_root = temp.0.join("source");
+    write_cli_fixture_profile(&source_root);
+    for install_id in [
+        "digital-product-studio",
+        "digital-product-studio-plus",
+        "unrelated-profile",
+    ] {
+        let target = temp.0.join(format!("targets/{install_id}"));
+        install_cli_fixture(&temp, &source_root, install_id, &target, None);
+    }
+
+    let prefix = "digital-product-studio";
+    let expected = vec![
+        "digital-product-studio".to_string(),
+        "digital-product-studio-plus".to_string(),
+    ];
+    let mut missing = Vec::new();
+    for command_name in ["status", "update", "remove"] {
+        let candidates = complete_cli_candidates(
+            &temp,
+            &["omp-profile", command_name, "--install-id", prefix],
+        );
+        if candidates != expected {
+            missing.push(format!("{command_name}: {candidates:?}"));
+        }
+    }
+
+    let install_candidates =
+        complete_cli_candidates(&temp, &["omp-profile", "install", "--install-id", prefix]);
+    assert!(
+        expected
+            .iter()
+            .all(|candidate| !install_candidates.contains(candidate)),
+        "install unexpectedly received registered install-ID candidates: {install_candidates:?}"
+    );
+    assert!(
+        missing.is_empty(),
+        "registered install-ID completion was missing or incorrect for: {}",
+        missing.join(", ")
+    );
+}
+
 fn write_cli_fixture_profile(source_root: &Path) {
     let profile = source_root.join("profiles/cli-contract-fixture");
     let agent_root = profile.join("agent");
