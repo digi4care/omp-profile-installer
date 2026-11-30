@@ -65,6 +65,44 @@ The explicit modes override this:
 
 The installer rejects symlinks and unsafe relative paths anywhere under `agent/`. Use ordinary files and directories with safe relative paths in the payload.
 
+### Extension paths in `agent/config.yml`
+
+Entries under `extensions:` in `agent/config.yml` may be absolute paths or
+paths relative to the package's `agent/` directory. A relative entry lets a
+package ship its own extensions inside the payload without hardcoding the
+install location:
+
+```yaml
+extensions:
+  - ./extensions/hello-world.ts  # relative to the package agent/ directory
+  - /opt/shared/my-extension.ts  # absolute paths are kept unchanged
+```
+
+Before any mutation, the installer validates every relative entry: it must
+stay inside `agent/` (no `..` traversal), name an existing regular file, and
+not be a symlink. Any violation fails the install before anything is
+written. A valid relative entry resolves to the absolute path of the copied
+file under the selected target agent directory, so the installed config
+points at the file the install actually placed. Absolute entries are never
+rewritten. Resolution happens against the selected target profile only —
+installing into one named profile never changes the global config or any
+other named profile's config.
+
+Extension paths follow the selected config mode like every other config key:
+
+- **Merge mode (`--config-merge`)** is idempotent: existing config entries
+  are preserved, and already-registered resolved extension paths are not
+  duplicated on repeated installs or updates.
+- **Candidate mode** keeps its existing contract. When the active config is
+  pre-existing or user-edited, the active file is preserved and the package
+  config — including the resolved extension paths — is published as
+  `config.yml.new`. The extension becomes active only after the user merges
+  `config.yml.new` into the active config; the installer never rewrites a
+  user-edited config on its own.
+- **Dry runs** report the extension file to be copied, its resolved absolute
+  path, and the named profile it would register in, without mutating the
+  active config.
+
 Profile-specific design and decision documents belong in the profile repository's root `docs/`. They are tracked source documentation, not installer payload: only `agent/` is installed. Do not treat local-only archives as the profile documentation source.
 
 ## Versioning

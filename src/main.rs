@@ -34,6 +34,7 @@ mod completions;
 mod config_mode;
 mod doctor;
 mod error;
+mod extensions;
 mod fsx;
 mod install;
 mod profile;
@@ -1090,6 +1091,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             manifest_path: Some(&manifest_path),
             install_id: Some(&install_id),
             expected_version: args.version.as_ref(),
+            target_profile: target.target_profile.as_deref(),
         },
         &mut out,
     ) {

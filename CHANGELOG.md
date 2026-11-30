@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Register package-relative `extensions:` entries in a pre-existing or
+  user-edited selected named profile's active config as the single exception
+  to candidate-mode `config.yml.new` protection: only the package-owned
+  resolved entries are added, every other config and extension value is
+  preserved, and the change is backed up before an atomic write with explicit
+  ownership recorded for update cleanup. Malformed YAML or an invalid
+  extension shape fails closed without mutating the config; all other package
+  settings keep the existing candidate/`config.yml.new` protection, and
+  `--dry-run` reports the target, resolved paths, minimal diff, and backup
+  action without writing.
+
 ## [0.5.1] - 2026-11-30
 
 ### Added

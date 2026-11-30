@@ -22,6 +22,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::anchored::{EntryKind, RootFd};
 use crate::error::{CliError, io_err};
+use crate::extensions;
 use crate::fsx;
 use crate::install::{CONFIG_NEW_NAME, resolve_agent_dir};
 use crate::profile;
@@ -600,6 +601,66 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             .as_deref()
             .is_some_and(|text| text.trim() == "{}");
 
+    // ---- plan installer-owned extension withdrawal ----
+    // Candidate-mode installs register the profile package's resolved
+    // extension entries in the active config and record exactly those
+    // entries in the manifest. Removal withdraws only the recorded
+    // entries still present — never a user entry, even an identical one
+    // this install never registered. The withdrawal composes with the
+    // key restoration above: it edits the planned text when keys are
+    // restored or deleted, otherwise the live config text. An
+    // unexpected `extensions` shape fails the removal closed, before
+    // anything is mutated, rather than guessing which entries are owned.
+    let owned_extensions: Vec<String> = manifest
+        .get("config_extensions")
+        .and_then(Json::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut removed_extensions: Vec<String> = Vec::new();
+    let mut planned_config_text = planned_config_text;
+    if !owned_extensions.is_empty() && config_usable && !planned_config_delete {
+        let base = planned_config_text
+            .clone()
+            .map(String::into_bytes)
+            .or_else(|| original_config.clone());
+        if let Some(bytes) = base {
+            let what = format!("config '{}'", config_path.display());
+            let planned = (|| {
+                let doc = yamlwork::parse_config(&bytes, &what)?;
+                let model = yamlwork::model_of(&doc, &what)?;
+                let present = extensions::extension_entries(&model, &what)?;
+                let removals: Vec<String> = owned_extensions
+                    .iter()
+                    .filter(|entry| present.contains(entry))
+                    .cloned()
+                    .collect();
+                if removals.is_empty() {
+                    return Ok(None);
+                }
+                let text =
+                    extensions::edit_config_extensions(&doc, &model, &removals, &[], &what)?;
+                Ok(Some((text, removals)))
+            })();
+            match planned {
+                Ok(Some((text, removals))) => {
+                    removed_extensions = removals;
+                    planned_config_text = Some(text);
+                }
+                Ok(None) => {}
+                // A dry-run degrades to reporting the key restoration
+                // only; a real removal fails before any mutation.
+                Err(_) if opts.dry_run => {}
+                Err(exc) => return Err(exc),
+            }
+        }
+    }
+
     // ---- plan replace-mode config restoration ----
     // A profile installed with --config-replace carries its previous
     // config verbatim in the manifest as a backup. Removal restores it
@@ -707,6 +768,9 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
         for parts in &deleted_keys {
             out.push(format!("  would restore config key: {}", parts.join(".")));
+        }
+        for entry in &removed_extensions {
+            out.push(format!("  would remove config extension: {entry}"));
         }
         if planned_config_delete {
             out.push(format!("  would remove: {}", yamlwork::CONFIG_NAME));

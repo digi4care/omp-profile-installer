@@ -455,6 +455,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
                 // Update already asserted the exact version above; the
                 // reinstall only re-records the declared metadata string.
                 expected_version: None,
+                target_profile: entry.target_profile.as_deref(),
             },
             &mut install_out,
         ) {
@@ -634,6 +635,7 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
             // Update already asserted the exact version above; the
             // reinstall only re-records the declared metadata string.
             expected_version: None,
+            target_profile: entry.target_profile.as_deref(),
         },
         &mut install_out,
     ) {

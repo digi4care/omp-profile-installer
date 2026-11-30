@@ -21,6 +21,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::anchored::RootFd;
 use crate::config_mode::{ConfigMode, MergePrecedence};
 use crate::error::{CliError, io_err};
+use crate::extensions;
 use crate::fsx;
 use crate::profile;
 use crate::registry;
@@ -87,6 +88,10 @@ pub struct InstallOptions<'a> {
     /// exactly (never a range, never compared against a recorded
     /// version), checked before any target or registry mutation.
     pub expected_version: Option<&'a semver::Version>,
+    /// The selected OMP target profile this install registers into, when
+    /// known (`--target-profile` or the update registry entry); reported
+    /// in dry-run output.
+    pub target_profile: Option<&'a str>,
 }
 
 /// Resolve the target agent directory (explicit override or `omp config path`).
@@ -241,6 +246,15 @@ pub fn preflight_config_types(
         }
         None => Value::Map(BTreeMap::new()),
     };
+    // Package-relative `extensions:` entries are validated here as well
+    // as in `run` (which repeats the check under the lock), so a
+    // traversal, missing, non-regular, or symlinked entry refuses the
+    // install before the registry lock creates the state home.
+    extensions::resolve_package_extensions(
+        &profile_dir.join("agent"),
+        &agent_dir,
+        &package_model,
+    )?;
     let config_path = agent_dir.join(yamlwork::CONFIG_NAME);
     if !config_path.is_file() || fsx::is_symlink(&config_path) {
         // `run` refuses symlinked configs with its own exact wording; the
@@ -617,8 +631,10 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // 1.1 -> 1.2 migration so values like `on` keep their historical
     // boolean meaning while injected spellings are unambiguous. The raw
     // bytes are kept as well: candidate publication and full replacement
-    // copy the source file verbatim rather than a re-serialization.
-    let (package_doc, package_model, package_config_raw) =
+    // copy the source file verbatim rather than a re-serialization —
+    // unless extension resolution below rewrites the document, in which
+    // case the resolved serialization becomes the published bytes.
+    let (mut package_doc, mut package_model, mut package_config_raw) =
         match read_source_config(&package_config_path)? {
             Some(bytes) => {
                 let doc = yamlwork::parse_config(&bytes, "profile package config")?;
@@ -628,6 +644,28 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
             None => (None, Value::Map(BTreeMap::new()), None),
         };
+    // Validate and resolve package-relative `extensions:` entries before
+    // any planning or mutation: a relative entry becomes the absolute
+    // path of the copied file under the target agent directory, and an
+    // entry that escapes the package, is missing, is not a regular file,
+    // or is or traverses a symlink refuses the install here. Downstream
+    // planning — merge reconciliation, candidate publication, full
+    // replacement, manifest ownership — only ever sees the resolved
+    // document and model, so every config mode registers the same
+    // absolute paths.
+    let extension_plan = extensions::resolve_package_extensions(
+        &profile_dir.join("agent"),
+        &agent_dir,
+        &package_model,
+    )?;
+    if !extension_plan.is_empty() {
+        let doc = package_doc
+            .as_mut()
+            .expect("a non-empty plan implies a parsed package config");
+        extensions::apply_resolution(doc, &extension_plan)?;
+        package_model = yamlwork::model_of(doc, "profile package config")?;
+        package_config_raw = Some(doc.to_string().into_bytes());
+    }
 
     let config_path = agent_dir.join(yamlwork::CONFIG_NAME);
     // The active config snapshot is read further down, once the recorded
@@ -1169,6 +1207,37 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         .and_then(|manifest| manifest.get("config_candidate_sha256"))
         .and_then(Json::as_str)
         .map(str::to_string);
+    // Extension entries a previous candidate-mode run registered in the
+    // active config. Persisted in the ownership manifest so an update
+    // can withdraw exactly the entries it owns — never a user entry,
+    // even an identical one — when the profile package stops declaring
+    // them. A malformed record fails closed: ownership cannot be
+    // trusted.
+    let previous_owned_extensions: Vec<String> = match existing_manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("config_extensions"))
+    {
+        None => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    CliError::Manifest(
+                        "refusing to install: ownership manifest 'config_extensions' \
+                         must be a list of strings; repair the manifest by hand"
+                            .to_string(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "refusing to install: ownership manifest 'config_extensions' must be \
+                 a list of strings; repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
     // Whether a previous run recorded the active config's link identity
     // together with merge ownership. Candidate-mode updates record the
     // identity too, so the recorded link alone cannot stand in for merge
@@ -1220,6 +1289,17 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // config (still byte-identical to the recorded creation bytes) with
     // the changed profile package config, instead of publishing a candidate.
     let mut config_refreshed_by_run = false;
+    // Candidate mode: the active config's extension list is the one
+    // place an existing (user-owned or user-edited) config is edited in
+    // place — the package's own resolved entries are registered, and
+    // entries this installer previously registered are withdrawn when
+    // the package stops declaring them. Every other profile package
+    // config key keeps flowing through the config.yml.new candidate.
+    let declared_extensions =
+        extensions::extension_entries(&package_model, "profile package config")?;
+    let mut config_extensions_owned: Option<Vec<String>> = None;
+    let mut extension_additions: Vec<String> = Vec::new();
+    let mut extension_removals: Vec<String> = Vec::new();
     let mut dropped_leafs: Vec<Vec<String>> = Vec::new();
     // Leafs the target-profile precedence keeps out of package
     // ownership (merge mode). They must not be recorded as
@@ -1263,10 +1343,16 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     merged_bytes = Some(raw.clone());
                     config_created_by_run = true;
                 }
+                // The created config contains exactly the profile package's
+                // resolved extension entries, so those are the owned ones.
+                config_extensions_owned = Some(declared_extensions.clone());
             } else {
-                // An existing active config is never modified. A deleted
-                // active config is not recreated; the profile version is
-                // published beside it instead.
+                // An existing active config is never overwritten. A
+                // deleted active config is not recreated; the profile
+                // version is published beside it instead. The single
+                // in-place exception is the extension registration below,
+                // which appends/withdraws only installer-owned extension
+                // entries and leaves every other byte untouched.
                 let recorded = existing_candidate_hash;
                 // Read through the pinned agent root: a swapped candidate
                 // path is observed as a changed file, never followed.
@@ -1387,6 +1473,72 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         }
                     }
                 }
+                // Register the profile package's resolved extensions in the
+                // existing active config. Candidate mode never overwrites
+                // user-owned config keys; the extension list is the
+                // deliberate exception: the package's own entries are
+                // appended, entries this installer registered on an
+                // earlier run and the package no longer declares are
+                // withdrawn, and every other entry — including a user
+                // entry identical to a package path this install never
+                // registered — is preserved untouched. A config the
+                // installer created and refreshed above is rewritten from
+                // the resolved profile package document instead, so the
+                // declared entries are exactly the owned ones.
+                if config_refreshed_by_run {
+                    config_extensions_owned = Some(declared_extensions.clone());
+                } else if let Some(user_doc) = &user_doc {
+                    // Only when extensions are in play does the active
+                    // config's `extensions` shape matter: an unexpected
+                    // shape fails closed here, before any mutation.
+                    let owned_before = !previous_owned_extensions.is_empty();
+                    if !declared_extensions.is_empty() || owned_before {
+                        let user_entries =
+                            extensions::extension_entries(&user_model, &what)?;
+                        let additions: Vec<String> = declared_extensions
+                            .iter()
+                            .filter(|entry| !user_entries.contains(entry))
+                            .cloned()
+                            .collect();
+                        let removals: Vec<String> = previous_owned_extensions
+                            .iter()
+                            .filter(|entry| {
+                                !declared_extensions.contains(entry)
+                                    && user_entries.contains(entry)
+                            })
+                            .cloned()
+                            .collect();
+                        let mut owned: Vec<String> = previous_owned_extensions
+                            .iter()
+                            .filter(|entry| declared_extensions.contains(entry))
+                            .cloned()
+                            .collect();
+                        owned.extend(additions.iter().cloned());
+                        if !additions.is_empty() || !removals.is_empty() {
+                            let edited = extensions::edit_config_extensions(
+                                user_doc,
+                                &user_model,
+                                &removals,
+                                &additions,
+                                &what,
+                            )?;
+                            if Some(edited.as_bytes()) != original_config.as_deref() {
+                                merged_bytes = Some(edited.into_bytes());
+                            }
+                            extension_additions = additions;
+                            extension_removals = removals;
+                        }
+                        config_extensions_owned = Some(owned);
+                    } else {
+                        config_extensions_owned = Some(Vec::new());
+                    }
+                } else {
+                    // The active config is gone but a manifest exists:
+                    // nothing to register into. Keep the recorded
+                    // ownership so a recreated config is reconciled by a
+                    // later run.
+                    config_extensions_owned = Some(previous_owned_extensions.clone());
+                }
             }
         }
         ConfigMode::Replace => {
@@ -1435,6 +1587,34 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 }
             }
 
+            // The package's `extensions:` list is unioned with the
+            // user's instead of going through the graft: the generic
+            // merge replaces sequence leaves wholesale, which would drop
+            // extension entries the user registered themselves. Existing
+            // entries stay first, resolved package entries are appended
+            // when not already present, and the manifest keeps recording
+            // the package's resolved list as the owned value, so
+            // repeated installs and updates stay idempotent.
+            let extensions_parts: Vec<String> =
+                vec![extensions::EXTENSIONS_KEY.to_string()];
+            let extensions_union: Option<Value> =
+                match value::resolve_path(&package_model, &extensions_parts) {
+                    Some(Value::Seq(package_seq)) => {
+                        let mut union = match value::resolve_path(&user_model, &extensions_parts)
+                        {
+                            Some(Value::Seq(live_seq)) => live_seq.clone(),
+                            _ => Vec::new(),
+                        };
+                        for item in package_seq {
+                            if !union.contains(item) {
+                                union.push(item.clone());
+                            }
+                        }
+                        Some(Value::Seq(union))
+                    }
+                    _ => None,
+                };
+
             // Leaves the new profile still owns whose live value
             // diverged from what the previous install recorded are user
             // edits: the graft must not overwrite them. Each is written
@@ -1445,6 +1625,9 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             // pre-install snapshot.
             let mut preserved_values: Vec<(Vec<String>, Value)> = Vec::new();
             for parts in &package_leafs {
+                if extensions_union.is_some() && *parts == extensions_parts {
+                    continue; // unioned above, never preserved or grafted over
+                }
                 let old = match existing_installed_values.get(parts) {
                     Some(old_installed) => old_installed.clone().unwrap_or(Value::Null),
                     // Target-profile-owned paths stay preserved like an
@@ -1485,6 +1668,9 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 // identities too) has no merge history behind it, so it
                 // adopts exactly like a newly appeared link.
                 for parts in &package_leafs {
+                    if extensions_union.is_some() && *parts == extensions_parts {
+                        continue; // unioned above, never profile-preserved
+                    }
                     let Some(live) = value::resolve_path(&user_model, parts) else {
                         continue;
                     };
@@ -1563,6 +1749,22 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // back over the graft so an update never overwrites
                     // them.
                     yamlwork::restore_config(user_doc, &preserved_values, &[], &[])?;
+                }
+                if let Some(union) = &extensions_union
+                    && Some(union) != value::resolve_path(&package_model, &extensions_parts)
+                {
+                    // The user contributed extension entries the package
+                    // graft dropped: write the union back over the
+                    // graft. A union equal to the package list needs no
+                    // write — the graft already produced it (and a
+                    // null-root replacement merged into a fresh
+                    // document, which the graft owns entirely).
+                    yamlwork::restore_config(
+                        user_doc,
+                        &[(extensions_parts.clone(), union.clone())],
+                        &[],
+                        &[],
+                    )?;
                 }
                 let merged = merge_replacement.unwrap_or_else(|| user_doc.to_string());
                 if merged.as_bytes() != original_config.as_deref().unwrap_or_default() {
@@ -1843,6 +2045,23 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         // baseline so a later update still recognizes it.
         manifest["config_created_sha256"] = recorded.clone();
     }
+    // Candidate mode records exactly which active-config extension
+    // entries this installer registered, so an update — or remove — can
+    // withdraw only those entries, never a user entry (even an
+    // identical one), when the package stops declaring them. The key is
+    // written only when there is ownership to record; merge/replace
+    // modes own config keys instead and carry no extension ownership.
+    if matches!(opts.config_mode, ConfigMode::Candidate) {
+        let owned = config_extensions_owned.unwrap_or_default();
+        if !owned.is_empty() {
+            manifest["config_extensions"] = Json::Array(
+                owned
+                    .iter()
+                    .map(|entry| Json::String(entry.clone()))
+                    .collect(),
+            );
+        }
+    }
     if !profile_preserved_leafs.is_empty() || !existing_profile_preserved.is_empty() {
         // Target-profile-owned config paths stay unowned for the life of
         // the installation (or until the package drops the leaf): later
@@ -2017,7 +2236,34 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 ));
             }
         }
-        if merged_bytes.is_some() {
+        for extension in &extension_plan {
+            out.push(format!(
+                "  would register extension: {} -> {}",
+                extension.rel,
+                extension.target.display()
+            ));
+        }
+        if !extension_additions.is_empty() || !extension_removals.is_empty() {
+            // Candidate mode's one in-place edit of a pre-existing
+            // active config: register the package's resolved extension
+            // entries and withdraw entries a previous run owned that the
+            // package no longer declares. Report the selected target
+            // profile, the minimal diff, and the backup — nothing is
+            // written.
+            match opts.target_profile {
+                Some(profile) => out.push(format!(
+                    "  would update: {} (target profile '{profile}'; backup before writing)",
+                    config_path.display()
+                )),
+                None => out.push(format!(
+                    "  would update: {} (backup before writing)",
+                    config_path.display()
+                )),
+            }
+            if let (Some(original), Some(planned)) = (&original_config, &merged_bytes) {
+                print_config_diff(out, original, planned);
+            }
+        } else if merged_bytes.is_some() {
             out.push(format!("  would merge: {}", yamlwork::CONFIG_NAME));
         }
         if let Some(bytes) = &planned_replace {
@@ -2029,7 +2275,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         }
         match &candidate_action {
             Some(CandidateAction::Publish(_)) => out.push(format!(
-                "  would publish: {CONFIG_NEW_NAME} (active {} left unchanged)",
+                "  would publish: {CONFIG_NEW_NAME} (active {} left unchanged; merge \
+                 {CONFIG_NEW_NAME} into it explicitly to activate)",
                 yamlwork::CONFIG_NAME
             )),
             Some(CandidateAction::Delete) => out.push(format!(
@@ -2424,6 +2671,48 @@ fn manifest_string(manifest: &Option<Json>, field: &str, rel: &str) -> Option<St
         .get(rel)?
         .as_str()
         .map(str::to_string)
+}
+
+/// Print a minimal unified-style diff of the planned active-config
+/// edit: the changed region with up to three lines of surrounding
+/// context. Candidate mode's in-place edit only ever touches the
+/// `extensions` list, so the diff shows exactly the added/removed
+/// extension entries.
+fn print_config_diff(out: &mut Vec<String>, before: &[u8], after: &[u8]) {
+    let before_text = String::from_utf8_lossy(before);
+    let after_text = String::from_utf8_lossy(after);
+    let before_lines: Vec<&str> = before_text.split('\n').collect();
+    let after_lines: Vec<&str> = after_text.split('\n').collect();
+    let mut prefix = 0;
+    while prefix < before_lines.len()
+        && prefix < after_lines.len()
+        && before_lines[prefix] == after_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < before_lines.len() - prefix
+        && suffix < after_lines.len() - prefix
+        && before_lines[before_lines.len() - 1 - suffix]
+            == after_lines[after_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    const CONTEXT: usize = 3;
+    let start = prefix.saturating_sub(CONTEXT);
+    let after_end = (after_lines.len() - suffix + CONTEXT).min(after_lines.len());
+    for line in &before_lines[start..prefix] {
+        out.push(format!("    {line}"));
+    }
+    for line in &before_lines[prefix..before_lines.len() - suffix] {
+        out.push(format!("    - {line}"));
+    }
+    for line in &after_lines[prefix..after_lines.len() - suffix] {
+        out.push(format!("    + {line}"));
+    }
+    for line in &after_lines[after_lines.len() - suffix..after_end] {
+        out.push(format!("    {line}"));
+    }
 }
 
 /// Surface owned targets whose live state diverged from the profile and
@@ -3339,6 +3628,7 @@ mod tests {
             manifest_path: None,
             install_id: None,
             expected_version: None,
+            target_profile: None,
         };
         let mut output = Vec::new();
         let result = state::with_state_home_for_test(&state_home, || {
