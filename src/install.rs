@@ -203,27 +203,23 @@ pub(crate) fn legacy_owned_extensions(installed: &[String], prior: &[String]) ->
 /// the backup share is what remains after subtracting the occurrences
 /// still present in the live replacement config — an identical
 /// pre-existing user path in the backup is never installer-owned when
-/// the replacement config carries it. When the backup's entries are
-/// readable (`Some`), the share is capped by the occurrences the
-/// backup actually carries; `None` means the backup's shape cannot be
-/// read, so no cap applies and the scrub removes every unattributed
-/// occurrence, matching the replace path's conservative fallback.
+/// the replacement config carries it. The share is capped by the
+/// occurrences the backup actually carries, so a combined record that
+/// outlived its backup content never attributes user registrations to
+/// the installer.
 pub(crate) fn legacy_backup_owned_extensions(
     combined: &[String],
     active_entries: &[String],
-    backup_entries: Option<&[String]>,
+    backup_entries: &[String],
 ) -> Vec<String> {
     let mut active_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for entry in active_entries {
         *active_counts.entry(entry.as_str()).or_insert(0) += 1;
     }
-    let mut backup_counts: Option<BTreeMap<&str, usize>> = backup_entries.map(|entries| {
-        let mut counts = BTreeMap::new();
-        for entry in entries {
-            *counts.entry(entry.as_str()).or_insert(0) += 1;
-        }
-        counts
-    });
+    let mut backup_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in backup_entries {
+        *backup_counts.entry(entry.as_str()).or_insert(0) += 1;
+    }
     let mut owned = Vec::new();
     for entry in combined {
         if let Some(count) = active_counts.get_mut(entry.as_str())
@@ -232,16 +228,11 @@ pub(crate) fn legacy_backup_owned_extensions(
             *count -= 1;
             continue;
         }
-        match &mut backup_counts {
-            Some(counts) => {
-                if let Some(count) = counts.get_mut(entry.as_str())
-                    && *count > 0
-                {
-                    *count -= 1;
-                    owned.push(entry.clone());
-                }
-            }
-            None => owned.push(entry.clone()),
+        if let Some(count) = backup_counts.get_mut(entry.as_str())
+            && *count > 0
+        {
+            *count -= 1;
+            owned.push(entry.clone());
         }
     }
     owned
@@ -2544,40 +2535,103 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         // remove restores or releases it, or a later explicit
         // --config-replace supersedes it.
         let mut section = existing_replace.clone();
-        if let Some(object) = section.as_object_mut()
-            && !object.contains_key("backup_extensions")
-        {
-            // Section written before backup ownership got its own
-            // record: split the old combined `config_extensions`
-            // ownership into the share the replaced backup carries, so
-            // remove scrubs exactly the installer-registered backup
-            // occurrences — never a coincidentally identical user
-            // registration. The split is derivable only while the live
-            // config still matches the recorded replacement (remove
-            // restores the backup only then); afterwards the backup is
-            // inert and records no owned occurrences.
-            let replaced_hash = object.get("replaced_sha256").and_then(Json::as_str);
-            let backup_text = object.get("backup_text").and_then(Json::as_str);
-            let backup_owned = match (&original_config, replaced_hash, backup_text) {
-                (Some(bytes), Some(hash), Some(text))
-                    if fsx::sha256_hex(bytes) == hash && !previous_owned_extensions.is_empty() =>
-                {
-                    let active_entries = extensions::extension_entries(&user_model, &what)?;
-                    let backup_entries = yamlwork::parse_config(text.as_bytes(), &what)
-                        .and_then(|doc| yamlwork::model_of(&doc, &what))
-                        .and_then(|model| extensions::extension_entries(&model, &what));
-                    legacy_backup_owned_extensions(
-                        &previous_owned_extensions,
-                        &active_entries,
-                        backup_entries.as_deref().ok(),
-                    )
+        if let Some(object) = section.as_object_mut() {
+            if object.contains_key("backup_extensions") {
+                // A definitive backup-ownership record supersedes any
+                // pending one; never carry both.
+                object.remove("backup_extensions_pending");
+            } else {
+                // Section written before backup ownership got its own
+                // record: split the old combined ownership into the
+                // share the replaced backup carries, so remove scrubs
+                // exactly the installer-registered backup occurrences —
+                // never a coincidentally identical user registration.
+                // The combined record lives in
+                // `backup_extensions_pending` once an earlier update
+                // lifted it out of the now active-only
+                // `config_extensions`, else in the still-combined
+                // `config_extensions` itself. The split is derivable
+                // only while the live config still matches the recorded
+                // replacement (remove restores the backup only then)
+                // and both extension lists parse. Until then the
+                // combined record is preserved verbatim as
+                // `backup_extensions_pending` — never collapsed into a
+                // definitive-but-wrong empty `backup_extensions`, which
+                // would lose the backup share for good — so a later
+                // run or remove can still derive it.
+                let replaced_hash = object.get("replaced_sha256").and_then(Json::as_str);
+                let backup_text = object.get("backup_text").and_then(Json::as_str);
+                let pending: Option<Vec<String>> = match object.get("backup_extensions_pending") {
+                    None => None,
+                    Some(Json::Array(items)) => Some(
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.as_str().map(str::to_string).ok_or_else(|| {
+                                    CliError::Manifest(
+                                        "refusing to install: ownership manifest \
+                                         'config_replace.backup_extensions_pending' must be a \
+                                         list of strings; repair the manifest by hand"
+                                            .to_string(),
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    Some(_) => {
+                        return Err(CliError::Manifest(
+                            "refusing to install: ownership manifest \
+                             'config_replace.backup_extensions_pending' must be a list of \
+                             strings; repair the manifest by hand"
+                                .to_string(),
+                        ));
+                    }
+                };
+                let combined = pending.unwrap_or_else(|| previous_owned_extensions.clone());
+                let derived: Option<Vec<String>> = if combined.is_empty() {
+                    // Nothing was ever owned: the backup share is
+                    // definitively empty however the configs look.
+                    Some(Vec::new())
+                } else {
+                    match (&original_config, replaced_hash, backup_text) {
+                        (Some(bytes), Some(hash), Some(text)) if fsx::sha256_hex(bytes) == hash => {
+                            let active_entries = extensions::extension_entries(&user_model, &what)?;
+                            let backup_entries = yamlwork::parse_config(text.as_bytes(), &what)
+                                .and_then(|doc| yamlwork::model_of(&doc, &what))
+                                .and_then(|model| extensions::extension_entries(&model, &what));
+                            match backup_entries {
+                                Ok(entries) => Some(legacy_backup_owned_extensions(
+                                    &combined,
+                                    &active_entries,
+                                    entries.as_slice(),
+                                )),
+                                // The backup's shape cannot be read, so
+                                // the derivation has not succeeded: keep
+                                // the combined record pending instead of
+                                // persisting a definitive record built
+                                // on an uncapped guess.
+                                Err(_) => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                match derived {
+                    Some(backup_owned) => {
+                        object.remove("backup_extensions_pending");
+                        object.insert(
+                            "backup_extensions".to_string(),
+                            Json::Array(backup_owned.into_iter().map(Json::String).collect()),
+                        );
+                    }
+                    None => {
+                        object.insert(
+                            "backup_extensions_pending".to_string(),
+                            Json::Array(combined.into_iter().map(Json::String).collect()),
+                        );
+                    }
                 }
-                _ => Vec::new(),
-            };
-            object.insert(
-                "backup_extensions".to_string(),
-                Json::Array(backup_owned.into_iter().map(Json::String).collect()),
-            );
+            }
         }
         manifest["config_replace"] = section;
     }

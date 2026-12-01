@@ -712,12 +712,12 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // scrub exactly those, never a coincidentally identical pre-existing
     // user registration. Manifests written before the field existed
     // recorded the active and backup occurrences as one combined
-    // `config_extensions` ownership; `None` here defers to the scrub
-    // below, which derives the backup share from that combined record
-    // by subtracting the occurrences still present in the live
-    // replacement config — the backup restores only while the live
-    // config matches it — so a pre-existing user path in the backup is
-    // never installer-owned when the replacement config carries it.
+    // ownership; `None` here defers to the scrub below, which derives
+    // the backup share from that combined record by subtracting the
+    // occurrences still present in the live replacement config — the
+    // backup restores only while the live config matches it — so a
+    // pre-existing user path in the backup is never installer-owned
+    // when the replacement config carries it.
     let backup_extensions: Option<Vec<String>> = match manifest
         .get("config_replace")
         .and_then(|section| section.get("backup_extensions"))
@@ -745,13 +745,57 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             ));
         }
     };
+    // An update that could not yet derive the backup share (the live
+    // config no longer matched the recorded replacement) preserves the
+    // old combined ownership as
+    // `config_replace.backup_extensions_pending` instead of
+    // collapsing it into a wrong empty `backup_extensions`. While no
+    // definitive record exists, that pending record — not the
+    // active-only `config_extensions` — is the combined ownership the
+    // scrub below splits. A malformed record fails closed exactly like
+    // a malformed definitive one.
+    let pending_backup_extensions: Option<Vec<String>> = match manifest
+        .get("config_replace")
+        .and_then(|section| section.get("backup_extensions_pending"))
+    {
+        None => None,
+        Some(Json::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_string).ok_or_else(|| {
+                        CliError::Manifest(
+                            "ownership manifest \
+                             'config_replace.backup_extensions_pending' must be a list of \
+                             strings; repair the manifest by hand"
+                                .to_string(),
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "ownership manifest 'config_replace.backup_extensions_pending' must be a \
+                 list of strings; repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
+    // The combined active+backup ownership a legacy derivation splits:
+    // the pending record when one exists, else the still-combined
+    // `config_extensions` of a manifest no update has migrated yet.
+    let legacy_combined_extensions: &[String] = match &pending_backup_extensions {
+        Some(pending) => pending,
+        None => &owned_extensions,
+    };
     let mut removed_extensions: Vec<String> = Vec::new();
     let mut planned_config_text = planned_config_text;
     let backup_scrub_pending = match &backup_extensions {
         Some(recorded) => !recorded.is_empty(),
         // The legacy fallback derives the backup share from the
         // combined ownership at scrub time.
-        None => !owned_extensions.is_empty(),
+        None => !legacy_combined_extensions.is_empty(),
     };
     if (!owned_extensions.is_empty() || backup_scrub_pending) && config_usable {
         // The text removal will actually leave in place: nothing when
@@ -790,7 +834,9 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         None => {
                             // Legacy manifest without per-backup
                             // ownership: derive the backup share of the
-                            // combined record by subtracting the
+                            // combined record (the pending record when
+                            // an update already lifted it out of
+                            // `config_extensions`) by subtracting the
                             // occurrences still present in the live
                             // replacement config (the backup restores
                             // only while the live config matches it),
@@ -801,9 +847,9 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                             let active_entries =
                                 extensions::extension_entries(&current_config_model, &what)?;
                             legacy_backup_owned_extensions(
-                                &owned_extensions,
+                                legacy_combined_extensions,
                                 &active_entries,
-                                Some(present.as_slice()),
+                                present.as_slice(),
                             )
                         }
                     }
@@ -848,10 +894,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // file behind. Recompute deletion eligibility over the final text
     // removal leaves in place — the key-restored plan when one exists,
     // else the scrubbed backup about to be restored — and delete only
-    // when nothing of the user's remains: the semantic model is emptied
-    // maps (the withdrawn extension list may remain as an emptied
-    // sequence) and no comments, directives, or document markers
-    // survive, since those are user content the model cannot see.
+    // when nothing of the user's remains: the semantic model holds no
+    // leftover but the withdrawn extension list as an emptied sequence
+    // (an empty root is fine too), and no comments, directives, or
+    // document markers survive, since those are user content the model
+    // cannot see. An emptied map under any other key — a user's
+    // `user_setting: {}` — is user content, not installer residue, and
+    // keeps the file alive.
     if config_created
         && config_usable
         && !config_deleted
@@ -870,12 +919,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             {
                 Ok(Value::Map(entries))
                     if entries.iter().all(|(key, value)| {
-                        // The withdrawn extension list may remain as an
-                        // emptied sequence; every other leftover must
-                        // be an emptied map.
-                        (key == extensions::EXTENSIONS_KEY
-                            && matches!(value, Value::Seq(items) if items.is_empty()))
-                            || value.is_empty_map()
+                        // The only residue a withdrawal can leave
+                        // behind is the emptied extension list; any
+                        // other surviving key — even one mapping to an
+                        // empty map — is user content the deletion
+                        // must not drop.
+                        key == extensions::EXTENSIONS_KEY
+                            && matches!(value, Value::Seq(items) if items.is_empty())
                     }) =>
                 {
                     Ok(true)

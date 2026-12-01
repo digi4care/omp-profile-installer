@@ -5850,7 +5850,9 @@ fn config_extension_regression_legacy_replace_backup_survives_candidate_update()
     // replacement restore, while the candidate-added occurrence is scrubbed.
     fs::write(
         &active_config,
-        format!("user_setting: keep\n{candidate_active}  - {hook_path}\n"),
+        format!(
+            "user_setting: {{}}\nuser_other_setting: keep\n{candidate_active}  - {hook_path}\n"
+        ),
     )
     .expect("failed to add a user-owned duplicate registration");
 
@@ -5890,6 +5892,12 @@ fn config_extension_regression_legacy_replace_backup_survives_candidate_update()
     )
     .expect("failed to write legacy manifest");
 
+    // The replacement is temporarily edited, so its legacy backup ownership
+    // cannot yet be derived by the candidate update.
+    let edited_replacement = format!("{replacement}user_edit: temporary\n");
+    fs::write(&active_config, &edited_replacement)
+        .expect("failed to temporarily edit the active replacement");
+
     fs::write(
         source_agent.join("config.yml"),
         "replacement_setting: updated\n",
@@ -5903,6 +5911,10 @@ fn config_extension_regression_legacy_replace_backup_survives_candidate_update()
         after_update.contains("replacement_setting: package"),
         "candidate update changed the active replacement:\n{after_update}"
     );
+    assert_eq!(
+        after_update, edited_replacement,
+        "candidate update overwrote the temporarily edited replacement"
+    );
     let candidate = fs::read_to_string(agent_dir.join("config.yml.new"))
         .expect("candidate update did not publish the updated config");
     assert!(
@@ -5915,18 +5927,42 @@ fn config_extension_regression_legacy_replace_backup_survives_candidate_update()
     assert!(
         migrated
             .get("config_extensions")
-            .and_then(|owned| owned.as_array())
-            .map_or(true, |owned| owned.is_empty()),
-        "candidate update did not replace combined ownership with current active ownership"
+            .is_none_or(|owned| owned == &serde_json::json!([])),
+        "candidate update should leave active-only extension ownership empty: {}",
+        migrated
+            .get("config_extensions")
+            .unwrap_or(&serde_json::Value::Null)
     );
+    assert_eq!(
+        migrated["config_replace"]["backup_extensions_pending"],
+        serde_json::json!([hook_path]),
+        "candidate update should retain legacy ownership as pending while replacement restoration is ineligible"
+    );
+    assert!(
+        migrated["config_replace"]
+            .get("backup_extensions")
+            .is_none(),
+        "candidate update derived backup ownership before replacement restoration was eligible"
+    );
+
     let backup = migrated["config_replace"]["backup_text"]
         .as_str()
         .expect("candidate update dropped the replacement backup");
+    assert!(
+        backup.contains("user_setting: {}"),
+        "fixture's user-added empty-map setting was not retained in the replacement backup:\n{backup}"
+    );
+
     assert_eq!(
         backup.matches(&hook_path).count(),
         2,
         "legacy backup no longer contains both the package and user occurrences:\n{backup}"
     );
+
+    // Restore the exact replacement bytes so removal can derive the legacy
+    // backup ownership from the recorded replacement hash.
+    fs::write(&active_config, replacement.as_bytes())
+        .expect("failed to restore the exact replacement config");
 
     let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
     assert_success(&removed);
@@ -5938,8 +5974,12 @@ fn config_extension_regression_legacy_replace_backup_survives_candidate_update()
         "remove must scrub the candidate-owned backup occurrence while preserving the identical user registration:\n{after_remove}"
     );
     assert!(
-        after_remove.contains("user_setting: keep"),
-        "remove dropped unrelated user config:\n{after_remove}"
+        after_remove.contains("user_setting: {}"),
+        "remove dropped the user's empty-map setting:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("user_other_setting: keep"),
+        "remove dropped an unrelated user setting:\n{after_remove}"
     );
 }
 #[cfg(unix)]
