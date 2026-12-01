@@ -552,16 +552,26 @@ fn manifest_extensions(subdir: &Path) -> Result<Option<Vec<String>>, CliError> {
 /// Resolve one manifest module entry relative to its subdirectory to a
 /// normalized agent-relative entrypoint path: a directory resolves to
 /// its `index.ts`/`index.js`, and only existing regular files count.
-/// The entry is normalized lexically first: an entry whose resolved
-/// path escapes the package agent directory refuses the install with a
-/// diagnostic naming the manifest and the entry, while an entry that
-/// stays inside but names nothing loadable yields `None`, exactly like
-/// the native scan ignoring it.
+/// The entry is normalized lexically first: an absolute entry, or one
+/// whose resolved path escapes the package agent directory, refuses
+/// the install with a diagnostic naming the manifest and the entry,
+/// while an entry that stays inside but names nothing loadable yields
+/// `None`, exactly like the native scan ignoring it.
 fn resolve_manifest_entry(
     subdir: &Path,
     sub: &str,
     entry: &str,
 ) -> Result<Option<String>, CliError> {
+    // An absolute entry would make `subdir.join(entry)` discard the
+    // subdirectory and probe the host filesystem directly; reject it
+    // before any normalization or filesystem access.
+    if Path::new(entry).is_absolute() {
+        return Err(CliError::Profile(format!(
+            "refusing to install: extension entry '{entry}' declared in \
+             extensions/{sub}/package.json resolves outside the profile package \
+             agent directory"
+        )));
+    }
     let base = normalize_package_rel(&format!("extensions/{sub}/{entry}")).map_err(|_| {
         CliError::Profile(format!(
             "refusing to install: extension entry '{entry}' declared in \

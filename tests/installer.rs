@@ -1831,7 +1831,7 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
         "list should expose only the example package"
     );
     assert_eq!(packages[0]["name"], "omp-profile-example");
-    assert_eq!(packages[0]["version"], "1.1.0");
+    assert_eq!(packages[0]["version"], "1.1.1");
     assert_eq!(
         packages[0]["description"],
         "Minimal standalone OMP profile package used to demonstrate the installer."
@@ -4882,6 +4882,79 @@ fn package_extension_discovery_manifest_rejects_traversal_before_mutation() {
     assert!(
         !temp.state_home().join("omp-profile/registry.json").exists(),
         "escaping package.json extension entry registered an install"
+    );
+}
+
+#[test]
+fn package_extension_discovery_manifest_rejects_absolute_entry_outside_agent_before_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+
+    let source = local_profile_source(&temp, "local: package\n", &[]);
+    let package_agent = source.join("profiles").join(PROFILE).join("agent");
+    let external_entrypoint = temp.0.join("outside-extension.ts");
+    fs::write(&external_entrypoint, b"export default true;\n")
+        .expect("failed to create absolute manifest target");
+    let package_manifest = package_agent.join("extensions/widget/package.json");
+    fs::create_dir_all(
+        package_manifest
+            .parent()
+            .expect("package manifest has no parent"),
+    )
+    .expect("failed to create package extension directory");
+    let entry = external_entrypoint
+        .to_str()
+        .expect("absolute manifest target is not UTF-8");
+    fs::write(
+        &package_manifest,
+        serde_json::json!({"omp": {"extensions": [entry]}}).to_string(),
+    )
+    .expect("failed to write package extension manifest");
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "absolute-manifest-entry"],
+    );
+    let diagnostic = output_text(&installed);
+    assert!(
+        !installed.status.success(),
+        "installer accepted an absolute package.json extension entry outside agent/:\n{diagnostic}"
+    );
+    for expected in ["extensions/widget/package.json", entry] {
+        assert!(
+            diagnostic.contains(expected),
+            "diagnostic omitted manifest path or absolute entry {expected:?}:\n{diagnostic}"
+        );
+    }
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "absolute package.json extension entry changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "absolute package.json extension entry changed installer state"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "absolute package.json extension entry created installer state"
+    );
+    assert!(
+        !manifest_path(&temp, &agent_dir).exists(),
+        "absolute package.json extension entry wrote an ownership manifest"
+    );
+    assert!(
+        !temp.state_home().join("omp-profile/registry.json").exists(),
+        "absolute package.json extension entry registered an install"
     );
 }
 
