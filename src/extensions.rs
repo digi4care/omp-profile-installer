@@ -130,13 +130,15 @@ pub fn extension_entries(model: &Value, what: &str) -> Result<Vec<String>, CliEr
 }
 
 /// Apply an extension-list edit to a parsed config document, touching
-/// only the `extensions` key: remove every entry listed in `removals`
-/// and append the entries in `additions` (in order). Every other byte
-/// of the document — comments, key order, unknown keys, unrelated
-/// values — is preserved. The document's `extensions` shape is
-/// validated first (fail closed) so a hand-written config the installer
-/// cannot safely edit is refused instead of rewritten. Returns the new
-/// serialization.
+/// only the `extensions` key: withdraw one occurrence of each entry
+/// listed in `removals` (the first still present) and append the
+/// entries in `additions` (in order). The installer owns only the
+/// occurrences it registered, so a duplicate entry the user added
+/// independently survives the withdrawal. Every other byte of the
+/// document — comments, key order, unknown keys, unrelated values — is
+/// preserved. The document's `extensions` shape is validated first
+/// (fail closed) so a hand-written config the installer cannot safely
+/// edit is refused instead of rewritten. Returns the new serialization.
 pub fn edit_config_extensions(
     doc: &Document,
     model: &Value,
@@ -149,16 +151,19 @@ pub fn edit_config_extensions(
     // missing sequence means the key is absent or null — create it.
     match doc.get_sequence(EXTENSIONS_KEY) {
         Some(sequence) => {
-            // Remove from the end so earlier indexes stay valid.
-            let values: Vec<_> = sequence.values().collect();
-            for (index, node) in values.iter().enumerate().rev() {
-                let entry = node
-                    .as_scalar()
-                    .map(|scalar| ScalarValue::from_scalar(scalar).value().to_string());
-                if entry
-                    .as_deref()
-                    .is_some_and(|text| removals.iter().any(|removal| removal == text))
-                {
+            // Each `removals` item withdraws exactly one occurrence —
+            // the first still present — never a set-wide filter, so a
+            // duplicate the user added independently survives. The
+            // values are re-collected after each removal so the indexes
+            // of the remaining entries stay valid.
+            for removal in removals {
+                let values: Vec<_> = sequence.values().collect();
+                let index = values.iter().position(|node| {
+                    node.as_scalar().is_some_and(|scalar| {
+                        ScalarValue::from_scalar(scalar).value() == removal.as_str()
+                    })
+                });
+                if let Some(index) = index {
                     sequence.remove(index);
                 }
             }
@@ -210,7 +215,10 @@ pub fn apply_resolution(doc: &Document, plan: &[ResolvedExtension]) -> Result<()
         return Ok(());
     };
     for entry in plan {
-        if !sequence.set(entry.index, ScalarValue::string(entry.target.to_string_lossy())) {
+        if !sequence.set(
+            entry.index,
+            ScalarValue::string(entry.target.to_string_lossy()),
+        ) {
             return Err(CliError::Config(format!(
                 "profile package config 'extensions' entry {} changed shape during \
                  extension path resolution",
@@ -271,11 +279,7 @@ fn normalize_package_rel(raw: &str) -> Result<String, CliError> {
 /// so a symlink anywhere along the entry — the file itself or a
 /// directory it traverses — refuses the install instead of being
 /// followed.
-fn validate_package_file(
-    package_agent_dir: &Path,
-    rel: &str,
-    raw: &str,
-) -> Result<(), CliError> {
+fn validate_package_file(package_agent_dir: &Path, rel: &str, raw: &str) -> Result<(), CliError> {
     let mut cursor = package_agent_dir.to_path_buf();
     let mut final_meta = None;
     for part in rel.split('/') {
@@ -298,7 +302,10 @@ fn validate_package_file(
         }
         final_meta = Some(meta);
     }
-    if !final_meta.expect("a safe rel path has components").is_file() {
+    if !final_meta
+        .expect("a safe rel path has components")
+        .is_file()
+    {
         return Err(CliError::Profile(format!(
             "refusing to install: extension path '{raw}' is not a regular file in the \
              profile package agent directory"

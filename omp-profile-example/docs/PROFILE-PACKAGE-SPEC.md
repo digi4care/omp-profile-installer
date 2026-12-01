@@ -56,7 +56,7 @@ The two `config.yml` files in a package are distinct: the repository-root `confi
 
 - **Initial install (no active config):** the package config becomes the active `config.yml`.
 - **Update, installer-created and unedited config:** the active config is refreshed in place from the new package config.
-- **Update, pre-existing or user-edited config:** the active config is preserved byte-for-byte and the package config is published as `config.yml.new` for manual reconciliation.
+- **Update, pre-existing or user-edited config:** the active config is preserved — its `extensions:` list excepted — and the package config is published as `config.yml.new` for manual reconciliation. The resolved extension entries are registered directly in the active config (see [Extension paths](#extension-paths-in-agentconfigyml)); every other package config key flows through the candidate.
 - **Update, config deleted by the user:** the config stays absent; the installer does not recreate it.
 
 The explicit modes override this:
@@ -86,22 +86,40 @@ file under the selected target agent directory, so the installed config
 points at the file the install actually placed. Absolute entries are never
 rewritten. Resolution happens against the selected target profile only —
 installing into one named profile never changes the global config or any
-other named profile's config.
+other named profile's config. Registration is profile-scoped the same way:
+resolved entries are registered only in the selected profile's active
+config, and `omp-profile remove` withdraws exactly the entries the
+ownership manifest records for that install — never a user entry, even an
+identical one.
 
-Extension paths follow the selected config mode like every other config key:
+How resolved extension paths reach the active config depends on the
+selected config mode:
 
 - **Merge mode (`--config-merge`)** is idempotent: existing config entries
   are preserved, and already-registered resolved extension paths are not
   duplicated on repeated installs or updates.
-- **Candidate mode** keeps its existing contract. When the active config is
-  pre-existing or user-edited, the active file is preserved and the package
-  config — including the resolved extension paths — is published as
-  `config.yml.new`. The extension becomes active only after the user merges
-  `config.yml.new` into the active config; the installer never rewrites a
-  user-edited config on its own.
+- **Candidate mode** treats the active config's `extensions:` list as the
+  one exception to its never-edit-a-user-owned-config rule. The installer
+  registers the package's resolved extension entries directly in the
+  selected profile's active config — even when that config is pre-existing
+  or user-edited — so the extension is active immediately after install or
+  update; merging `config.yml.new` is never required to activate it. Every
+  other key in the package config keeps the existing candidate contract:
+  the active config's remaining content is preserved and the package
+  config is published as `config.yml.new` for manual reconciliation.
+  Registration appends the resolved entries the active config does not
+  already list; on update it also withdraws exactly the entries a previous
+  run registered that the package no longer declares. User-added entries
+  are never touched, including one identical to a package path this
+  install never registered. If the user deleted the active config, it
+  stays absent and there is nothing to register into; the recorded
+  ownership is kept so a later run reconciles a recreated config.
 - **Dry runs** report the extension file to be copied, its resolved absolute
   path, and the named profile it would register in, without mutating the
-  active config.
+  active config. When candidate mode would edit a pre-existing active
+  config's `extensions:` list, the dry run also reports that active-config
+  edit: the target profile, the entries it would add and withdraw as a
+  minimal diff, and the backup taken before writing.
 
 Profile-specific design and decision documents belong in the profile repository's root `docs/`. They are tracked source documentation, not installer payload: only `agent/` is installed. Do not treat local-only archives as the profile documentation source.
 
