@@ -172,22 +172,76 @@ fn refuse_config_type_conflicts(package_model: &Value, user_model: &Value) -> Re
     Ok(())
 }
 
-/// Owned extension occurrences adopted from a legacy manifest. The old
-/// schema recorded the package's full resolved `extensions` list as an
-/// installed value even for entries it never appended (the user's
-/// config already carried them), so the occurrences the user's prior
-/// config already had are subtracted one by one — only the surplus the
-/// install genuinely added is owned.
+/// Owned extension occurrences adopted from a legacy manifest. The
+/// legacy merge registration deduplicated: it appended one occurrence
+/// per distinct declared path and never appended a path the user's
+/// prior config already carried — yet the manifest recorded the
+/// package's full resolved `extensions` list as the installed value,
+/// repeats included. Ownership therefore excludes every path the
+/// user's prior config already had, however often the installed
+/// record repeats it, and claims at most one occurrence per distinct
+/// remaining path: the single registration the old algorithm could
+/// have made for it.
 pub(crate) fn legacy_owned_extensions(installed: &[String], prior: &[String]) -> Vec<String> {
-    let mut prior_counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in prior {
-        *prior_counts.entry(entry.as_str()).or_insert(0) += 1;
-    }
+    let prior: BTreeSet<&str> = prior.iter().map(String::as_str).collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut owned = Vec::new();
     for entry in installed {
-        match prior_counts.get_mut(entry.as_str()) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => owned.push(entry.clone()),
+        if prior.contains(entry.as_str()) || !seen.insert(entry.as_str()) {
+            continue;
+        }
+        owned.push(entry.clone());
+    }
+    owned
+}
+
+/// Backup-owned occurrences adopted from a legacy combined
+/// `config_extensions` record, used when a `config_replace` section
+/// written before `backup_extensions` existed is carried forward or
+/// scrubbed. The combined record counted the occurrences in the
+/// active replacement config and in the replaced backup together, so
+/// the backup share is what remains after subtracting the occurrences
+/// still present in the live replacement config — an identical
+/// pre-existing user path in the backup is never installer-owned when
+/// the replacement config carries it. When the backup's entries are
+/// readable (`Some`), the share is capped by the occurrences the
+/// backup actually carries; `None` means the backup's shape cannot be
+/// read, so no cap applies and the scrub removes every unattributed
+/// occurrence, matching the replace path's conservative fallback.
+pub(crate) fn legacy_backup_owned_extensions(
+    combined: &[String],
+    active_entries: &[String],
+    backup_entries: Option<&[String]>,
+) -> Vec<String> {
+    let mut active_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in active_entries {
+        *active_counts.entry(entry.as_str()).or_insert(0) += 1;
+    }
+    let mut backup_counts: Option<BTreeMap<&str, usize>> = backup_entries.map(|entries| {
+        let mut counts = BTreeMap::new();
+        for entry in entries {
+            *counts.entry(entry.as_str()).or_insert(0) += 1;
+        }
+        counts
+    });
+    let mut owned = Vec::new();
+    for entry in combined {
+        if let Some(count) = active_counts.get_mut(entry.as_str())
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
+        }
+        match &mut backup_counts {
+            Some(counts) => {
+                if let Some(count) = counts.get_mut(entry.as_str())
+                    && *count > 0
+                {
+                    *count -= 1;
+                    owned.push(entry.clone());
+                }
+            }
+            None => owned.push(entry.clone()),
         }
     }
     owned
@@ -2489,7 +2543,43 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         // recovery copy of the pre-replacement config. Keep it until
         // remove restores or releases it, or a later explicit
         // --config-replace supersedes it.
-        manifest["config_replace"] = existing_replace.clone();
+        let mut section = existing_replace.clone();
+        if let Some(object) = section.as_object_mut()
+            && !object.contains_key("backup_extensions")
+        {
+            // Section written before backup ownership got its own
+            // record: split the old combined `config_extensions`
+            // ownership into the share the replaced backup carries, so
+            // remove scrubs exactly the installer-registered backup
+            // occurrences — never a coincidentally identical user
+            // registration. The split is derivable only while the live
+            // config still matches the recorded replacement (remove
+            // restores the backup only then); afterwards the backup is
+            // inert and records no owned occurrences.
+            let replaced_hash = object.get("replaced_sha256").and_then(Json::as_str);
+            let backup_text = object.get("backup_text").and_then(Json::as_str);
+            let backup_owned = match (&original_config, replaced_hash, backup_text) {
+                (Some(bytes), Some(hash), Some(text))
+                    if fsx::sha256_hex(bytes) == hash && !previous_owned_extensions.is_empty() =>
+                {
+                    let active_entries = extensions::extension_entries(&user_model, &what)?;
+                    let backup_entries = yamlwork::parse_config(text.as_bytes(), &what)
+                        .and_then(|doc| yamlwork::model_of(&doc, &what))
+                        .and_then(|model| extensions::extension_entries(&model, &what));
+                    legacy_backup_owned_extensions(
+                        &previous_owned_extensions,
+                        &active_entries,
+                        backup_entries.as_deref().ok(),
+                    )
+                }
+                _ => Vec::new(),
+            };
+            object.insert(
+                "backup_extensions".to_string(),
+                Json::Array(backup_owned.into_iter().map(Json::String).collect()),
+            );
+        }
+        manifest["config_replace"] = section;
     }
     if let Some(root) = &skills_root {
         // Split-root install: record the explicit skills root so remove can

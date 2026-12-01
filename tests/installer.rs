@@ -5818,6 +5818,300 @@ fn package_extensions_ownership_candidate_replace_remove_does_not_restore_dangli
         "remove retained the package-owned hook file"
     );
 }
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_legacy_replace_backup_survives_candidate_update() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "legacy-replace-backup-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/legacy-hook.ts\n",
+        &[("extensions/legacy-hook.ts", b"legacy package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/legacy-hook.ts")
+        .display()
+        .to_string();
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let candidate_active =
+        fs::read_to_string(&active_config).expect("candidate install removed active config");
+    assert_eq!(
+        candidate_active.matches(&hook_path).count(),
+        1,
+        "candidate install did not add exactly one package extension occurrence:\n{candidate_active}"
+    );
+    // This identical entry belongs to the user and must survive the later
+    // replacement restore, while the candidate-added occurrence is scrubbed.
+    fs::write(
+        &active_config,
+        format!("user_setting: keep\n{candidate_active}  - {hook_path}\n"),
+    )
+    .expect("failed to add a user-owned duplicate registration");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: package\n",
+    )
+    .expect("failed to drop the package extension from replacement config");
+    fs::remove_file(source_agent.join("extensions/legacy-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let replacement =
+        fs::read_to_string(&active_config).expect("replace update removed the active config");
+    assert!(
+        !replacement.contains(&hook_path),
+        "replace update retained the dropped package extension:\n{replacement}"
+    );
+
+    // Recreate the parent-commit manifest: backup_text and the combined
+    // ownership record exist, but config_replace.backup_extensions does not.
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("manifest is missing"))
+            .expect("manifest is invalid JSON");
+    manifest["config_replace"]
+        .as_object_mut()
+        .expect("replace update did not record its backup")
+        .remove("backup_extensions");
+    manifest["config_extensions"] = serde_json::json!([hook_path]);
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize legacy manifest"),
+    )
+    .expect("failed to write legacy manifest");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: updated\n",
+    )
+    .expect("failed to update replacement config");
+    let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", install_id]);
+    assert_success(&updated);
+    let after_update =
+        fs::read_to_string(&active_config).expect("candidate update removed active config");
+    assert!(
+        after_update.contains("replacement_setting: package"),
+        "candidate update changed the active replacement:\n{after_update}"
+    );
+    let candidate = fs::read_to_string(agent_dir.join("config.yml.new"))
+        .expect("candidate update did not publish the updated config");
+    assert!(
+        candidate.contains("replacement_setting: updated"),
+        "candidate does not contain the updated package config:\n{candidate}"
+    );
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("update removed manifest"))
+            .expect("updated manifest is invalid JSON");
+    assert!(
+        migrated
+            .get("config_extensions")
+            .and_then(|owned| owned.as_array())
+            .map_or(true, |owned| owned.is_empty()),
+        "candidate update did not replace combined ownership with current active ownership"
+    );
+    let backup = migrated["config_replace"]["backup_text"]
+        .as_str()
+        .expect("candidate update dropped the replacement backup");
+    assert_eq!(
+        backup.matches(&hook_path).count(),
+        2,
+        "legacy backup no longer contains both the package and user occurrences:\n{backup}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove did not restore the prior config");
+    assert_eq!(
+        after_remove.matches(&hook_path).count(),
+        1,
+        "remove must scrub the candidate-owned backup occurrence while preserving the identical user registration:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("user_setting: keep"),
+        "remove dropped unrelated user config:\n{after_remove}"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_legacy_duplicate_declaration_preserves_user_registration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let user_hook = temp.0.join("user-owned-absolute-hook.ts");
+    fs::write(&user_hook, b"user-owned hook\n").expect("failed to create user-owned hook");
+    let hook_path = user_hook.display().to_string();
+    fs::write(
+        &active_config,
+        format!("user_setting: keep\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to seed the existing user registration");
+    let source = local_profile_source(
+        &temp,
+        &format!("extensions:\n  - {hook_path}\n  - {hook_path}\n"),
+        &[],
+    );
+    let install_id = "legacy-deduplicated-extension";
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&installed);
+    let active = fs::read_to_string(&active_config).expect("merge install removed active config");
+    assert_eq!(
+        active.matches(&hook_path).count(),
+        1,
+        "merge install changed the pre-existing single user registration:\n{active}"
+    );
+
+    // Older merge manifests stored the full package list in `installed`,
+    // even though registration had deduplicated against the user's entry.
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("manifest is missing"))
+            .expect("manifest is invalid JSON");
+    manifest["config"] = serde_json::json!({
+        "file_existed": true,
+        "prior": {
+            "[\"extensions\"]": { "value": [hook_path.clone()] }
+        },
+        "installed": {
+            "[\"extensions\"]": { "value": [hook_path.clone(), hook_path.clone()] }
+        }
+    });
+    manifest
+        .as_object_mut()
+        .expect("manifest is not an object")
+        .remove("config_extensions");
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize legacy manifest"),
+    )
+    .expect("failed to write legacy manifest");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned config");
+    assert_eq!(
+        after_remove.matches(&hook_path).count(),
+        1,
+        "remove withdrew a registration that the deduplicating merge install never added:\n{after_remove}"
+    );
+    assert!(user_hook.is_file(), "remove deleted the user-owned hook");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_created_config_preserves_user_comment_on_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-comment-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/comment-hook.ts\n",
+        &[("extensions/comment-hook.ts", b"comment package hook\n")],
+    );
+    let hook_path = agent_dir
+        .join("extensions/comment-hook.ts")
+        .display()
+        .to_string();
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        active_config.is_file(),
+        "install did not create its extension-only active config"
+    );
+    fs::write(
+        &active_config,
+        format!("# user comment\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to add a user comment to the created config");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        active_config.is_file(),
+        "remove deleted the installer-created config and its user comment"
+    );
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-commented config");
+    assert!(
+        after_remove.contains("# user comment"),
+        "remove dropped the user's comment:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(&hook_path),
+        "remove retained the package-owned extension registration:\n{after_remove}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_replace_backup_restoring_absence_deletes_config() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-replace-backup-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/only-hook.ts\n",
+        &[("extensions/only-hook.ts", b"only package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/only-hook.ts")
+        .display()
+        .to_string();
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        active_config.is_file(),
+        "install did not create its extension-only active config"
+    );
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: package\n",
+    )
+    .expect("failed to drop the package extension from replacement config");
+    fs::remove_file(source_agent.join("extensions/only-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let replacement =
+        fs::read_to_string(&active_config).expect("replace update removed the active config");
+    assert!(
+        !replacement.contains(&hook_path),
+        "replace update retained the dropped package extension:\n{replacement}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        !active_config.exists(),
+        "remove restored an empty config instead of restoring the original absence"
+    );
+}
 
 #[cfg(unix)]
 #[test]
