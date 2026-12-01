@@ -21,7 +21,7 @@ and signature-verified self-update — with no server to run and no sudo require
 <br><br>
 
 ![Rust](https://img.shields.io/badge/Rust-1.100.0-CE422B?style=flat-square&logo=rust&logoColor=white)
-![omp-profile CLI](https://img.shields.io/badge/omp--profile_CLI-0.5.1-orange?style=flat-square)
+![omp-profile CLI](https://img.shields.io/badge/omp--profile_CLI-0.5.2-orange?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-Linux_x86_64_%7C_macOS-2C5F2E?style=flat-square)
 
@@ -266,13 +266,11 @@ Install the CLI with the signed-release bootstrap (needs `curl`, `openssl`,
 curl -fsSL https://raw.githubusercontent.com/digi4care/omp-profile-installer/main/scripts/install-release.sh | sh
 ```
 
-> **Release availability.** The bootstrap requires a signed GitHub Release with
-> assets, and **no release has been published yet** — check the
-> [releases page](https://github.com/digi4care/omp-profile-installer/releases) before
-> running it. Until a signed release exists, run the CLI from a checkout
-> instead (`cargo run -- <args>`), as shown below.
+> **Release availability.** Signed releases are available from the
+> [releases page](https://github.com/digi4care/omp-profile-installer/releases).
+> The bootstrap installs the latest release.
 
-Once the CLI is available, discover and install a profile package into an
+After installing the CLI, discover and install a profile package into an
 OMP target profile. The commands below use the example package bundled in
 this repository, so run them from a checkout; any standalone profile
 repository (root-level `config.yml` + `agent/`) also works as a
