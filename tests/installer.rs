@@ -4771,6 +4771,121 @@ fn package_extension_discovery_package_manifest_entrypoint_fails_dry_run_before_
 }
 
 #[test]
+fn package_extension_discovery_manifest_omp_precedence_uses_index_fallback() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/widget/legacy.ts\n",
+        &[
+            (
+                "extensions/widget/package.json",
+                br#"{"omp":{},"pi":{"extensions":["./legacy.ts"]}}"#,
+            ),
+            ("extensions/widget/legacy.ts", b"export default true;\n"),
+            ("extensions/widget/index.ts", b"export default false;\n"),
+        ],
+    );
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "omp-index-fallback-precedence", "--dry-run"],
+    );
+    let diagnostic = output_text(&dry_run);
+    assert!(
+        !dry_run.status.success(),
+        "dry-run accepted the undeclared OMP index fallback:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("extensions/widget/index.ts"),
+        "diagnostic omitted the OMP-loaded index fallback:\n{diagnostic}"
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "undeclared OMP index fallback changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "undeclared OMP index fallback changed installer state"
+    );
+}
+
+#[test]
+fn package_extension_discovery_manifest_rejects_traversal_before_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+
+    let source = local_profile_source(
+        &temp,
+        "local: package\n",
+        &[(
+            "extensions/widget/package.json",
+            br#"{"omp":{"extensions":["../../../outside.ts"]}}"#,
+        )],
+    );
+    let outside_entrypoint = source.join("profiles").join(PROFILE).join("outside.ts");
+    fs::write(&outside_entrypoint, b"export default true;\n")
+        .expect("failed to create manifest traversal target");
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "escaping-manifest-entry"],
+    );
+    let diagnostic = output_text(&installed);
+    assert!(
+        !installed.status.success(),
+        "installer accepted a package.json extension entry escaping agent/:\n{diagnostic}"
+    );
+    for expected in ["extensions/widget/package.json", "../../../outside.ts"] {
+        assert!(
+            diagnostic.contains(expected),
+            "diagnostic omitted manifest path {expected:?}:\n{diagnostic}"
+        );
+    }
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "escaping package.json extension entry changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "escaping package.json extension entry changed installer state"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "escaping package.json extension entry created installer state"
+    );
+    assert!(
+        !manifest_path(&temp, &agent_dir).exists(),
+        "escaping package.json extension entry wrote an ownership manifest"
+    );
+    assert!(
+        !temp.state_home().join("omp-profile/registry.json").exists(),
+        "escaping package.json extension entry registered an install"
+    );
+}
+
+#[test]
 fn package_extension_discovery_helper_only_nested_source_dry_runs() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("destination-agent");
@@ -4877,6 +4992,37 @@ fn package_extensions_empty_list_accepts_no_extension_entrypoints() {
     assert!(
         !temp.state_home().exists(),
         "dry-run created installer state for an extension-free package"
+    );
+}
+
+#[test]
+fn package_extensions_ignored_gitignore_entrypoint_accepts_empty_list() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    let source = local_profile_source(
+        &temp,
+        "extensions: []\n",
+        &[
+            ("extensions/.gitignore", b"ignored.ts\n"),
+            ("extensions/ignored.ts", b"export default true;\n"),
+        ],
+    );
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "ignored-extension-gitignore", "--dry-run"],
+    );
+
+    assert_success(&dry_run);
+    assert!(
+        !agent_dir.exists(),
+        "dry-run created the destination agent directory"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "dry-run created installer state for an ignored extension entrypoint"
     );
 }
 
