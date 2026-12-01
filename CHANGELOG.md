@@ -7,9 +7,11 @@ All notable changes to this project are documented here.
 ### Added
 
 - Add `install --authoring-skill --scope <project|global>` to install the
-  bundled `omp-profile-authoring` skill — embedded in the CLI binary, no
-  `--source`/`--profile` required — into `.agents/skills/` at the current
-  Git repository root or under `$HOME/.agents/skills/`. The install fails
+  `omp-profiles-skill` skill — read from the canonical installer repository
+  at the remote default HEAD, pinned to a commit, with the skill version
+  taken from the payload's `VERSION` file; no `--source`/`--profile`
+  required — into `.agents/skills/` at the current Git repository root or
+  under `$HOME/.agents/skills/`. The install fails
   closed on symlinks and conflicting existing files, never overwrites
   existing content, treats a byte-identical payload as a no-op, and honors
   `--dry-run` and `--json`.

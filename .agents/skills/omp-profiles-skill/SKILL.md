@@ -1,5 +1,5 @@
 ---
-name: omp-profile-authoring
+name: omp-profiles-skill
 description: Author standalone Oh My Pi (OMP) profile packages (omp-profile installer kit). Use when creating a new OMP profile repository from scratch — package skeleton, root config.yml manifest, README, schema aid, versioning, dry-run validation — or when researching OMP capabilities and designing or changing profile behavior for a new or existing profile — agent/config.yml semantics, extensions, hooks, agents/skills payload.
 ---
 

@@ -11,6 +11,10 @@ struct TestDir(PathBuf);
 
 impl TestDir {
     fn new() -> Self {
+        Self::with_payload(source_payload())
+    }
+
+    fn with_payload(payload: BTreeMap<PathBuf, Vec<u8>>) -> Self {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock is before UNIX epoch")
@@ -20,10 +24,15 @@ impl TestDir {
             std::process::id()
         ));
         fs::create_dir_all(path.join("home")).expect("failed to create isolated HOME");
+        create_remote_fixture(&path, &payload);
         Self(path)
     }
 
     fn command(&self, cwd: &Path) -> Command {
+        let bare_remote = self.0.join("remote.git");
+        let bare_remote_path = bare_remote
+            .to_str()
+            .expect("temporary bare remote path is not UTF-8");
         let mut command = Command::new(env!("CARGO_BIN_EXE_omp-profile"));
         command
             .current_dir(cwd)
@@ -31,7 +40,16 @@ impl TestDir {
             .env_remove("OMP_PROFILE")
             .env("HOME", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("xdg-config"))
-            .env("XDG_STATE_HOME", self.0.join("state"));
+            .env("XDG_STATE_HOME", self.0.join("state"))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file://{bare_remote_path}.insteadOf"),
+            )
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                "https://github.com/digi4care/omp-profile-installer.git",
+            );
         command
     }
 }
@@ -91,17 +109,40 @@ fn collect_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 fn source_payload() -> BTreeMap<PathBuf, Vec<u8>> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills/omp-profile-authoring");
-    let files = collect_files(&source);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills/omp-profiles-skill");
+    let mut files = collect_files(&source);
+    files.remove(Path::new(".omp-profile-installer.json"));
     assert!(!files.is_empty(), "source authoring skill payload is empty");
     files
 }
 
 fn assert_installed_payload(target: &Path) {
+    let source = source_payload();
+    let version = std::str::from_utf8(
+        source
+            .get(Path::new("VERSION"))
+            .expect("source skill payload has no VERSION"),
+    )
+    .expect("source skill VERSION is not UTF-8")
+    .trim();
+    assert_installed_payload_matches(target, &source, version);
+}
+
+fn assert_installed_payload_matches(
+    target: &Path,
+    expected_payload: &BTreeMap<PathBuf, Vec<u8>>,
+    expected_version: &str,
+) {
+    let mut installed = collect_files(target);
+    let manifest = installed
+        .remove(Path::new(".omp-profile-installer.json"))
+        .expect("installed authoring skill has no installer manifest");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&manifest).expect("installer manifest is not valid JSON");
+    assert_eq!(manifest["version"], expected_version);
     assert_eq!(
-        collect_files(target),
-        source_payload(),
-        "installed authoring-skill files or bytes differ from the source-tree payload"
+        installed, *expected_payload,
+        "installed authoring-skill payload differs from the expected source payload"
     );
 }
 
@@ -166,7 +207,244 @@ fn create_worktree_git_file(temp: &TestDir, project: &Path) {
     )
     .expect("failed to create worktree .git file");
 }
+fn run_git(cwd: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to execute git {}: {error}", args.join(" ")));
+    assert!(
+        output.status.success(),
+        "git {} failed:\nstdout:\n{}\nstderr:\n{}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
+fn skill_payload(version: &str, skill_md: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+    BTreeMap::from([
+        (
+            PathBuf::from("VERSION"),
+            format!("{version}\n").into_bytes(),
+        ),
+        (PathBuf::from("SKILL.md"), skill_md.as_bytes().to_vec()),
+    ])
+}
+
+fn create_remote_fixture(root: &Path, payload: &BTreeMap<PathBuf, Vec<u8>>) {
+    let source = root.join("remote-source");
+    let skill = source.join(".agents/skills/omp-profiles-skill");
+    for (relative, bytes) in payload {
+        let path = skill.join(relative);
+        fs::create_dir_all(path.parent().expect("skill payload file has no parent"))
+            .expect("failed to create remote skill payload directory");
+        fs::write(path, bytes).expect("failed to write remote skill payload file");
+    }
+
+    run_git(&source, &["init"]);
+    run_git(&source, &["config", "user.name", "Authoring Skill Test"]);
+    run_git(
+        &source,
+        &[
+            "config",
+            "user.email",
+            "authoring-skill-test@example.invalid",
+        ],
+    );
+    run_git(&source, &["add", ".agents/skills/omp-profiles-skill"]);
+    run_git(&source, &["commit", "-m", "add remote authoring skill"]);
+    run_git(&source, &["branch", "-M", "main"]);
+
+    let bare_remote = root.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_git(&source, &["remote", "add", "origin", bare_remote_path]);
+    run_git(&source, &["push", "origin", "main"]);
+    run_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+}
+
+fn publish_remote_skill_version(temp: &TestDir, version: &str, skill_md: &str) {
+    let source = temp.0.join("remote-source");
+    let skill = source.join(".agents/skills/omp-profiles-skill");
+    fs::write(skill.join("VERSION"), format!("{version}\n"))
+        .expect("failed to update remote skill VERSION");
+    fs::write(skill.join("SKILL.md"), skill_md).expect("failed to update remote skill SKILL.md");
+    run_git(&source, &["add", ".agents/skills/omp-profiles-skill"]);
+    run_git(
+        &source,
+        &["commit", "-m", "publish updated authoring skill"],
+    );
+    run_git(&source, &["push", "origin", "main"]);
+}
+
+#[test]
+fn installs_missing_authoring_skill_from_remote_snapshot() {
+    let expected_payload = skill_payload(
+        "1.0.0",
+        "# Remote fixture skill\n\nDistinctive content from the remote snapshot.\n",
+    );
+    let temp = TestDir::with_payload(expected_payload.clone());
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    run_git(&project, &["init"]);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        output.status.success(),
+        "remote authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    assert!(
+        installed_skill.is_dir(),
+        "remote authoring skill was not installed at {}",
+        installed_skill.display()
+    );
+    assert_installed_payload_matches(&installed_skill, &expected_payload, "1.0.0");
+}
+
+#[test]
+fn updates_older_managed_authoring_skill_from_new_remote_version() {
+    let initial_payload = skill_payload(
+        "1.0.0",
+        "# Remote fixture skill\n\nOriginal managed content.\n",
+    );
+    let temp = TestDir::with_payload(initial_payload);
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    run_git(&project, &["init"]);
+
+    let initial_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        initial_output.status.success(),
+        "initial authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&initial_output.stdout),
+        String::from_utf8_lossy(&initial_output.stderr)
+    );
+
+    let updated_content = "# Remote fixture skill\n\nDistinctive content from version 1.1.0.\n";
+    publish_remote_skill_version(&temp, "1.1.0", updated_content);
+
+    let update_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        update_output.status.success(),
+        "updated authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&update_output.stdout),
+        String::from_utf8_lossy(&update_output.stderr)
+    );
+
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    assert_eq!(
+        fs::read_to_string(installed_skill.join("VERSION"))
+            .expect("failed to read updated skill VERSION"),
+        "1.1.0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(installed_skill.join("SKILL.md"))
+            .expect("failed to read updated skill SKILL.md"),
+        updated_content
+    );
+}
+
+#[test]
+fn refuses_downgrade_of_managed_authoring_skill_without_changes() {
+    let initial_payload = skill_payload(
+        "1.1.0",
+        "# Remote fixture skill\n\nManaged content from version 1.1.0.\n",
+    );
+    let temp = TestDir::with_payload(initial_payload);
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    run_git(&project, &["init"]);
+
+    let initial_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        initial_output.status.success(),
+        "initial authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&initial_output.stdout),
+        String::from_utf8_lossy(&initial_output.stderr)
+    );
+
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_snapshot =
+        snapshot_tree(&installed_skill).expect("initially installed skill is missing");
+    publish_remote_skill_version(
+        &temp,
+        "1.0.0",
+        "# Remote fixture skill\n\nDifferent content from downgraded version 1.0.0.\n",
+    );
+
+    let downgrade_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        !downgrade_output.status.success(),
+        "downgrade unexpectedly succeeded:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&downgrade_output.stdout),
+        String::from_utf8_lossy(&downgrade_output.stderr)
+    );
+    assert_eq!(
+        snapshot_tree(&installed_skill).expect("installed skill disappeared after refusal"),
+        installed_snapshot,
+        "installed authoring-skill changed after downgrade was refused"
+    );
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&downgrade_output.stdout),
+        String::from_utf8_lossy(&downgrade_output.stderr)
+    );
+    assert!(
+        diagnostic.to_lowercase().contains("downgrade")
+            && diagnostic.contains("1.1.0")
+            && diagnostic.contains("1.0.0"),
+        "downgrade error did not identify the downgrade and both versions:\n{diagnostic}"
+    );
+}
+
+#[test]
+fn project_scope_installs_authoring_skill_under_omp_profiles_skill_name() {
+    let temp = TestDir::new();
+    let project = temp.0.join("project");
+    create_git_directory(&project);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        output.status.success(),
+        "project authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    assert!(
+        installed_skill.is_dir(),
+        "renamed authoring skill was not installed at {}",
+        installed_skill.display()
+    );
+    let skill_md = fs::read_to_string(installed_skill.join("SKILL.md"))
+        .expect("failed to read installed SKILL.md");
+    let frontmatter = skill_md
+        .strip_prefix("---\n")
+        .and_then(|remaining| remaining.split_once("\n---"))
+        .map(|(frontmatter, _)| frontmatter)
+        .expect("installed SKILL.md has no YAML frontmatter");
+    assert!(
+        frontmatter
+            .lines()
+            .any(|line| line.trim() == "name: omp-profiles-skill"),
+        "installed SKILL.md frontmatter does not declare name: omp-profiles-skill:\n{frontmatter}"
+    );
+    assert!(
+        !project
+            .join(".agents/skills/omp-profile-authoring")
+            .exists(),
+        "old authoring-skill destination still exists"
+    );
+}
 #[test]
 fn project_scope_installs_source_payload_at_git_root_from_nested_directory() {
     let temp = TestDir::new();
@@ -182,7 +460,7 @@ fn project_scope_installs_source_payload_at_git_root_from_nested_directory() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&project.join(".agents/skills/omp-profile-authoring"));
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles-skill"));
 }
 
 #[test]
@@ -201,7 +479,7 @@ fn project_scope_accepts_worktree_dot_git_file() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&project.join(".agents/skills/omp-profile-authoring"));
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles-skill"));
 }
 
 #[test]
@@ -243,7 +521,7 @@ fn global_scope_installs_source_payload_under_isolated_home() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&temp.0.join("home/.agents/skills/omp-profile-authoring"));
+    assert_installed_payload(&temp.0.join("home/.agents/skills/omp-profiles-skill"));
 }
 
 #[test]
@@ -313,7 +591,7 @@ fn conflicting_skill_file_is_refused_without_overwriting_existing_data() {
     let temp = TestDir::new();
     let project = temp.0.join("project");
     create_git_directory(&project);
-    let target = project.join(".agents/skills/omp-profile-authoring");
+    let target = project.join(".agents/skills/omp-profiles-skill");
     fs::create_dir_all(&target).expect("failed to seed conflicting skill directory");
     let conflict_path = target.join("SKILL.md");
     let conflict = b"user-owned conflicting skill\n";
@@ -350,7 +628,7 @@ fn symlinked_skill_target_is_refused_without_writing_through_link() {
     fs::create_dir_all(&skills_dir).expect("failed to create skill parent directory");
     let outside = temp.0.join("outside-target");
     fs::create_dir_all(&outside).expect("failed to create symlink destination");
-    let target = skills_dir.join("omp-profile-authoring");
+    let target = skills_dir.join("omp-profiles-skill");
     symlink(&outside, &target).expect("failed to create symlinked skill target");
     let before = snapshot_tree(&temp.0);
 

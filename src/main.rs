@@ -194,9 +194,9 @@ struct InstallArgs {
         conflicts_with = "authoring_skill"
     )]
     version: Option<semver::Version>,
-    /// Install the bundled omp-profile-authoring skill into a project or
-    /// global skills root instead of a profile package; requires --scope
-    /// and rejects every package selector
+    /// Install the repository-backed omp-profiles-skill from the canonical
+    /// installer repository into a project or global skills root; requires
+    /// --scope and rejects every package selector
     #[arg(long, requires = "scope")]
     authoring_skill: bool,
     /// Installation scope for --authoring-skill: 'project' installs at the
@@ -855,10 +855,12 @@ fn cross_profile_guidance(
 }
 
 fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
-    // The authoring-skill mode is self-contained and stateless: it
-    // resolves no source or OMP profile, touches no registry, manifest,
-    // or cache state, and writes only under its scope root, so it
-    // short-circuits before every piece of package-install machinery.
+    // The authoring-skill mode is self-contained and stateless: it reads
+    // the skill payload from a pinned snapshot of the canonical installer
+    // repository instead of a profile source, touches no registry,
+    // manifest, or profile state, and writes only under its scope root,
+    // so it short-circuits before every piece of package-install
+    // machinery.
     if args.authoring_skill {
         let scope = args.scope.ok_or_else(|| {
             CliError::Usage("--scope is required with --authoring-skill".to_string())

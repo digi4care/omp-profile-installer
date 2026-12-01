@@ -207,21 +207,33 @@ fn validate_ref(reference: &str) -> Result<(), CliError> {
 ///
 /// All arguments are passed as an argv array — no shell is involved — and
 /// `GIT_TERMINAL_PROMPT=0` stops git from blocking on a credential prompt.
+///
+/// Every command runs from the system temp directory, never the invoking
+/// project's cwd: git discovers the nearest `.git` from its working
+/// directory, and the caller's checkout may carry metadata git rejects
+/// (e.g. a worktree `.git` file pointer that is intentionally not a valid
+/// repository), which would abort even remote-only commands like
+/// `ls-remote` before they ever reach the network. None of the commands
+/// issued here needs the caller's repository — remote lookups are
+/// cwd-independent and every repo-local command is scoped with
+/// `git -C <dest>` — so a neutral cwd keeps the target project's Git
+/// metadata entirely out of the picture.
 fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                CliError::Usage(format!(
-                    "git is required to fetch '{label}' but was not found in \
-                     PATH; install Git (https://git-scm.com) and retry"
-                ))
-            } else {
-                io_err(Path::new("git"), err)
-            }
-        })?;
+        .current_dir(std::env::temp_dir());
+    let output = command.output().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            CliError::Usage(format!(
+                "git is required to fetch '{label}' but was not found in \
+                 PATH; install Git (https://git-scm.com) and retry"
+            ))
+        } else {
+            io_err(Path::new("git"), err)
+        }
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
@@ -370,6 +382,10 @@ fn git_clone_checkout(url: &str, commit: &str, dest: &Path, label: &str) -> Resu
         let refs: Vec<&str> = full.iter().map(String::as_str).collect();
         run_git(&refs, label)
     };
+    // `git init <dest>` must not discover the invoking project's `.git`:
+    // an unusual caller layout (e.g. a worktree `.git` file pointer that
+    // git rejects) would abort the command before the independent temp
+    // checkout exists. `run_git` already runs from a neutral directory.
     run_git(&["init", "--quiet", &dest_str], label)?;
     git_dir(&["remote", "add", "origin", url])?;
     git_dir(&["fetch", "--quiet", "--depth", "1", "origin", commit])?;

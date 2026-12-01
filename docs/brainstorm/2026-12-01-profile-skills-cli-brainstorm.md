@@ -12,7 +12,7 @@ Separate workstream from the approved skill-split work: this explores the user's
 
 The `omp-profile` CLI (this repository, v0.5.1) installs profile packages (`config.yml` + `agent/` overlay) into OMP target profiles. A package's `agent/skills/*` already installs into the target profile's agent directory (`<agentDir>/skills/`), and `--skills-dir <path>` can route `skills/*` to an explicit external root instead; the recorded root is tracked in the ownership manifest so update/remove manage it safely (README Configuration Matrix; CHANGELOG "Add optional `--skills-dir`…"; `src/main.rs:149-151`; `src/install.rs:516-620`). What does not exist: a way to install *only* skills from a repository source, or to target a shared user-level or project-level skill location that every OMP profile (or every agent tool) sees.
 
-The user's hypothesis names four candidate roots: `~/.agents`, `./.agents`, `~/.omp`, `./.omp`. Version-matched research against OMP v19.4.0 (the version this repo's source map pins; `.agents/skills/omp-profile-authoring/references/omp-source-map.md`) shows this mapping needs one material correction — see Facts.
+The user's hypothesis names four candidate roots: `~/.agents`, `./.agents`, `~/.omp`, `./.omp`. Version-matched research against OMP v19.4.0 (the version this repo's source map pins; `.agents/skills/omp-profiles-skill/references/omp-source-map.md`) shows this mapping needs one material correction — see Facts.
 
 ## Goals
 
