@@ -39,12 +39,33 @@ Keep the human-facing README at repository-root `README.md` and optional design 
 
 The repository-root README must explain the profile's purpose, intended users and tasks, installed behavior and additional instructions, prerequisites, limitations, and non-goals. State clearly which files or rules the profile adds and avoid claiming capabilities that are not included in its payload. It must also link to the [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer) repository so readers can find the `omp-profile` CLI and its installation instructions.
 
-The profile website still needs to be built. Once available, it will use the
-GitHub topic `omp-profile` to discover repositories. Adding this topic is
-optional: a package remains valid without it, but the website will not find
-or list that repository through its topic search. The additional topic
-`omp-profiles` may also be used to aid discovery. These are GitHub repository
-topics, not tags in `config.yml`.
+### GitHub repository metadata and discoverability
+
+The profile website still needs to be built. Once available, it will use
+the GitHub topic `omp-profile` to discover repositories. Before a
+standalone profile repository is considered ready for publication, set two
+pieces of GitHub repository metadata — these live on the repository itself,
+not in the package payload:
+
+- **Description:** a concise, accurate summary of the profile, consistent
+  with the `description` in the package `config.yml`.
+- **Topics:** add the `omp-profile` topic so the website's topic search can
+  find and list the repository. Also add `omp-profiles` where possible;
+  using both topics is the preferred outcome.
+
+Neither the Description nor the topics affect the package's structural
+validity: a package remains valid without them, but a repository missing
+them is not discoverable by the website and is not publication-ready. These
+are GitHub repository settings, not tags in `config.yml` — do not record
+them in the manifest.
+
+Whoever completes or publishes a profile repository — human or agent —
+sets this metadata when they have the access and tooling to do so. An agent
+must not claim the repository is complete while this metadata is unset: if
+the repository does not exist, the agent lacks access, or no suitable tool
+is available, it reports the exact outstanding metadata action (the
+Description and both topics) to the user instead of silently omitting it.
+Never edit metadata on an unrelated repository.
 
 ## Installed payload and file handling
 
