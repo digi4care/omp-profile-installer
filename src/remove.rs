@@ -24,7 +24,7 @@ use crate::anchored::{EntryKind, RootFd};
 use crate::error::{CliError, io_err};
 use crate::extensions;
 use crate::fsx;
-use crate::install::{CONFIG_NEW_NAME, resolve_agent_dir};
+use crate::install::{CONFIG_NEW_NAME, legacy_owned_extensions, resolve_agent_dir};
 use crate::profile;
 use crate::registry;
 use crate::state;
@@ -598,7 +598,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // outright (mirroring install's rollback, which removes a config it
     // created from an absent file). Anything else keeps the file, with
     // only the profile keys removed.
-    let planned_config_delete = config_created
+    let mut planned_config_delete = config_created
         && config_usable
         && !config_deleted
         && original_config.is_some()
@@ -657,22 +657,32 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     let owned_extensions: Vec<String> = match manifest.get("config_extensions") {
         None => {
             // Legacy fallback: a manifest written before
-            // `config_extensions` existed recorded the registered
-            // extension list as an ordinary installed `extensions`
-            // value. Adopt its string items as the owned entries so the
-            // removal still withdraws exactly what the install
-            // registered; the generic key restoration skips the leaf,
-            // so it is never double-handled.
-            match installed_values.get(&vec![extensions::EXTENSIONS_KEY.to_string()]) {
-                Some(Some(Value::Seq(items))) => items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::Str(text) => Some(text.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            }
+            // `config_extensions` existed recorded the package's
+            // resolved extension list as an ordinary installed
+            // `extensions` value — even entries the install never
+            // appended because the user's config already carried them.
+            // Adopt only the occurrences that exceed what the user's
+            // prior config already had, so the removal withdraws
+            // exactly what the install registered and never a
+            // pre-existing user registration; the generic key
+            // restoration skips the leaf, so it is never
+            // double-handled.
+            let extensions_leaf = vec![extensions::EXTENSIONS_KEY.to_string()];
+            let string_items = |value: Option<&Option<Value>>| -> Vec<String> {
+                match value {
+                    Some(Some(Value::Seq(items))) => items
+                        .iter()
+                        .filter_map(|item| match item {
+                            Value::Str(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            };
+            let installed = string_items(installed_values.get(&extensions_leaf));
+            let prior = string_items(prior_values.get(&extensions_leaf));
+            legacy_owned_extensions(&installed, &prior)
         }
         Some(Json::Array(items)) => items
             .iter()
@@ -694,9 +704,40 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             ));
         }
     };
+    // Replace installs record separately which installer-owned
+    // occurrences the replaced backup actually carries
+    // (`config_replace.backup_extensions`): restoring that backup must
+    // scrub exactly those, never a coincidentally identical pre-existing
+    // user registration. Manifests written before the field existed
+    // fall back to the full ownership record, the pre-fix behavior.
+    let backup_extensions: Vec<String> = match manifest
+        .get("config_replace")
+        .and_then(|section| section.get("backup_extensions"))
+    {
+        None => owned_extensions.clone(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    CliError::Manifest(
+                        "ownership manifest 'config_replace.backup_extensions' must \
+                         be a list of strings; repair the manifest by hand"
+                            .to_string(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "ownership manifest 'config_replace.backup_extensions' must be a \
+                 list of strings; repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
     let mut removed_extensions: Vec<String> = Vec::new();
     let mut planned_config_text = planned_config_text;
-    if !owned_extensions.is_empty() && config_usable {
+    if (!owned_extensions.is_empty() || !backup_extensions.is_empty()) && config_usable {
         // The text removal will actually leave in place: nothing when
         // the whole config is deleted (the plans above win), the
         // key-restored plan when one exists, else the replace-mode
@@ -716,7 +757,19 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 let doc = yamlwork::parse_config(&bytes, &what)?;
                 let model = yamlwork::model_of(&doc, &what)?;
                 let present = extensions::extension_entries(&model, &what)?;
-                let removals: Vec<String> = owned_extensions
+                // Withdraw one occurrence per recorded entry still
+                // present. The replace-mode backup is scrubbed only of
+                // the occurrences the backup actually held (recorded at
+                // replace time); every other text is scrubbed of the
+                // full active ownership. In both cases an entry absent
+                // from the text withdraws nothing, so a user
+                // registration identical to a package path survives.
+                let removals_source: &Vec<String> = if editing_backup {
+                    &backup_extensions
+                } else {
+                    &owned_extensions
+                };
+                let removals: Vec<String> = removals_source
                     .iter()
                     .filter(|entry| present.contains(entry))
                     .cloned()
@@ -742,6 +795,47 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 Err(_) if opts.dry_run => {}
                 Err(exc) => return Err(exc),
             }
+        }
+    }
+
+    // Withdrawing the last owned extension entry can empty a config the
+    // installer created outright: candidate mode created it with only
+    // the package's extensions, so there are no recorded key values to
+    // restore or delete and the deletion plan above never fires.
+    // Recompute deletion eligibility over the post-withdrawal plan: an
+    // installer-created config left holding nothing but emptied maps is
+    // deleted like any other config the install created from an absent
+    // file.
+    if config_created
+        && config_usable
+        && !config_deleted
+        && original_config.is_some()
+        && !planned_config_delete
+        && preserved_entries.is_empty()
+        && restored_keys.is_empty()
+        && let Some(text) = &planned_config_text
+    {
+        let what = format!("config '{}'", config_path.display());
+        match yamlwork::parse_config(text.as_bytes(), &what)
+            .and_then(|doc| yamlwork::model_of(&doc, &what))
+        {
+            Ok(Value::Map(entries))
+                if entries.iter().all(|(key, value)| {
+                    // The withdrawn extension list may remain as an
+                    // emptied sequence; every other leftover must be an
+                    // emptied map.
+                    (key == extensions::EXTENSIONS_KEY
+                        && matches!(value, Value::Seq(items) if items.is_empty()))
+                        || value.is_empty_map()
+                }) =>
+            {
+                planned_config_delete = true;
+            }
+            Ok(_) => {}
+            // A dry-run degrades to reporting the withdrawal only; a
+            // real removal fails before any mutation.
+            Err(_) if opts.dry_run => {}
+            Err(exc) => return Err(exc),
         }
     }
 
@@ -1553,8 +1647,34 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         // Extension withdrawals that committed during this run leave the
         // ownership record: a retry must not withdraw a user entry that
         // happens to match a previously owned path. Entries the removal
-        // never withdrew (absent from the config) stay recorded.
-        if !removed_extensions.is_empty()
+        // never withdrew (absent from the config) stay recorded. When
+        // this run restored the replace-mode backup as the live config
+        // (no key-restoration plan overrode it), the ownership going
+        // forward is the backup's own record minus what was scrubbed —
+        // the replaced active ownership no longer describes the live
+        // config.
+        let ownership_after_restore: Option<Vec<String>> =
+            if replace_restore.is_some() && planned_config_text.is_none() {
+                let mut remaining = backup_extensions.clone();
+                for withdrawn in &removed_extensions {
+                    if let Some(index) = remaining.iter().position(|entry| entry == withdrawn) {
+                        remaining.remove(index);
+                    }
+                }
+                Some(remaining)
+            } else {
+                None
+            };
+        if let Some(remaining) = ownership_after_restore {
+            if remaining.is_empty() {
+                manifest_obj.remove("config_extensions");
+            } else {
+                manifest_obj.insert(
+                    "config_extensions".to_string(),
+                    Json::Array(remaining.into_iter().map(Json::String).collect()),
+                );
+            }
+        } else if !removed_extensions.is_empty()
             && let Some(Json::Array(items)) = manifest_obj.get_mut("config_extensions")
         {
             for withdrawn in &removed_extensions {

@@ -9,10 +9,12 @@
 //!
 //! * `--ref` on a local source is rejected (local trees are used exactly
 //!   as they are on disk).
-//! * With no `--ref` override, a healthy ownership manifest and an
-//!   [`Freshness::UpToDate`] status mean the saved ref still resolves to
-//!   the recorded pin/digest: the command is a no-op without any clone or
-//!   checkout.
+//! * With no `--ref` override, no explicit config mode, a healthy
+//!   ownership manifest and an [`Freshness::UpToDate`] status mean the
+//!   saved ref still resolves to the recorded pin/digest: the command is
+//!   a no-op without any clone or checkout. An explicit
+//!   `--config-merge`/`--config-replace` bypasses this no-op so the
+//!   requested config operation re-runs even on an unchanged source.
 //! * A manifest whose recorded profile package disagrees with the
 //!   registry entry fails closed with an actionable error before any
 //!   `--ref` validation, status resolution, or source checkout — never
@@ -180,8 +182,17 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
     // pin belongs to the old source, so the up-to-date shortcut cannot
     // apply. A `--version` assertion also forces re-resolution: the
     // declared metadata version must be read from the resolved source
-    // before it can be validated.
-    if opts.reference.is_none() && opts.source.is_none() && opts.version.is_none() {
+    // before it can be validated. An explicit config mode
+    // (`--config-merge`/`--config-replace`) likewise bypasses the
+    // shortcut: even when the source is unchanged, the requested config
+    // operation must re-run install so the merge/replace write path
+    // applies to the active config; only the default candidate mode (no
+    // config flag) keeps the up-to-date no-op.
+    if opts.reference.is_none()
+        && opts.source.is_none()
+        && opts.version.is_none()
+        && matches!(opts.config_mode, crate::config_mode::ConfigMode::Candidate)
+    {
         // With the manifest healthy (present and matching) only the
         // freshness half of the status is needed for the skip decision;
         // a missing manifest must not skip, even when the pin is still

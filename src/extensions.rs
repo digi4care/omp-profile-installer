@@ -13,7 +13,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use yaml_edit::{Document, ScalarValue, YamlValue};
+use yaml_edit::{Document, ScalarValue, Sequence};
 
 use crate::error::{CliError, io_err};
 use crate::fsx;
@@ -172,12 +172,15 @@ pub fn edit_config_extensions(
             }
         }
         None => {
-            let created = YamlValue::Sequence(
-                additions
-                    .iter()
-                    .map(|addition| YamlValue::Scalar(ScalarValue::string(addition)))
-                    .collect(),
-            );
+            // Register an empty block sequence and push the additions
+            // into it instead of handing `set` a fully built value: a
+            // built sequence is emitted compact-style, its dashes in
+            // the key's own column, and a hand-added `  - item` line
+            // then folds into the previous plain scalar instead of
+            // parsing as a new entry. The placeholder goes through the
+            // document's block-value layout, so the pushed entries
+            // land at the standard indent under the key.
+            let created = Sequence::new_pending_block();
             // `Document::set` creates the root mapping when the
             // document is still empty.
             match doc.as_mapping() {
@@ -195,6 +198,18 @@ pub fn edit_config_extensions(
                         )));
                     }
                 }
+            }
+            // The key was just set to a sequence, so the lookup cannot
+            // miss; refuse rather than silently dropping the additions
+            // if it somehow does.
+            let Some(sequence) = doc.get_sequence(EXTENSIONS_KEY) else {
+                return Err(CliError::Config(format!(
+                    "{what}: cannot register '{EXTENSIONS_KEY}' entries — the created \
+                     sequence is missing"
+                )));
+            };
+            for addition in additions {
+                sequence.push(ScalarValue::string(addition));
             }
         }
     }
