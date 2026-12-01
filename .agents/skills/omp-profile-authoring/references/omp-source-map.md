@@ -1,6 +1,6 @@
 # OMP source map for profile authoring
 
-Concrete starting points for the research method in `SKILL.md`. Paths are in
+Concrete starting points for the research method in `development.md`. Paths are in
 the public `can1357/oh-my-pi` repository unless noted. Always read them at the
 tag matching the target OMP version (`omp --version`), e.g.
 `https://github.com/can1357/oh-my-pi/blob/v19.4.0/<path>`; use `main` only

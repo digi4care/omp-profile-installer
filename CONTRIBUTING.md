@@ -25,12 +25,11 @@ Use [`omp-profile-example/README.md`](omp-profile-example/README.md) as the sing
   cargo test --locked --test installer
   ```
 
-  The full local gate is `cargo test --locked` plus `scripts/rust-gates.sh`
-  (the same entry point the Rust gates workflow runs). For repeated Docker
-  runs, `compose.yaml` keeps a persistent toolchain container with warm Cargo
-  caches: `docker compose up -d --build`, then
-  `docker compose exec rust ./scripts/rust-gates.sh`. `docker compose down`
-  preserves the caches; `docker compose down -v` deletes them.
+  The full local gate and the persistent Docker toolchain container with
+  warm Cargo caches (for repeated runs) are documented in the README's
+  [Installing and Updating the CLI](README.md#️-installing-and-updating-the-cli)
+  section; `scripts/rust-gates.sh` is the single entry point for both local
+  runs and the Rust gates workflow.
 
 - CI validates changes in the repository that owns the package. Standalone
   profile-repository payload changes run that repository's validation workflow;
