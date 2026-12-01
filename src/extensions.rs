@@ -7,10 +7,14 @@
 //! tree — it must stay inside `agent/`, name an existing regular file,
 //! and not be or traverse a symlink — and then resolved to the absolute
 //! path of the copied file under the *target* agent directory.
-//! Absolute entries are preserved unchanged. All of this happens during
-//! planning, before any mutation, so a refused entry never leaves a
-//! partial install behind.
+//! Absolute entries are preserved unchanged. The reverse direction is
+//! checked too: every entrypoint OMP would auto-discover in the
+//! package's canonical `agent/extensions/` directory must be declared,
+//! so a shipped hook can never be silently unregistered. All of this
+//! happens during planning, before any mutation, so a refused entry
+//! never leaves a partial install behind.
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use yaml_edit::{Document, ScalarValue, Sequence};
@@ -81,6 +85,35 @@ pub fn resolve_package_extensions(
         });
     }
     Ok(plan)
+}
+
+/// The reverse direction of [`resolve_package_extensions`]: every
+/// extension entrypoint OMP would auto-discover in the package's
+/// canonical `agent/extensions/` directory must be declared in the
+/// package config's `extensions:` list, so a shipped hook can never be
+/// silently unregistered. Discovery mirrors OMP's native scan of the
+/// user extensions directory — one level deep, no recursion — and
+/// compares against the normalized relative declarations in `plan`;
+/// absolute config entries point outside the package and cannot declare
+/// a shipped entrypoint. The check is strictly one-directional: a
+/// declared relative entry that is not an entrypoint (a helper module)
+/// stays legal.
+pub fn check_undeclared_extensions(
+    package_agent_dir: &Path,
+    plan: &[ResolvedExtension],
+) -> Result<(), CliError> {
+    let declared: BTreeSet<&str> = plan.iter().map(|entry| entry.rel.as_str()).collect();
+    for entrypoint in discover_package_entrypoints(package_agent_dir)? {
+        if !declared.contains(entrypoint.as_str()) {
+            return Err(CliError::Profile(format!(
+                "refusing to install: profile package ships extension entrypoint \
+                 '{entrypoint}' that is not declared in agent/config.yml \
+                 '{EXTENSIONS_KEY}'; declare it relative to the package agent \
+                 directory or remove the file"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A short rendering of a model value's kind for shape diagnostics.
@@ -327,4 +360,127 @@ fn validate_package_file(package_agent_dir: &Path, rel: &str, raw: &str) -> Resu
         )));
     }
     Ok(())
+}
+
+/// The entrypoints OMP would auto-discover in the package's canonical
+/// `agent/extensions/` directory, as normalized forward-slash paths
+/// rooted at `agent/` (e.g. `extensions/foo.ts`,
+/// `extensions/bar/index.ts`), in sorted order. An absent or
+/// non-directory `extensions/` yields no entrypoints. Symlinks are
+/// never followed: a symlink matching the top-level file pattern is
+/// reported (declared→file validation already refuses it when
+/// declared), and a symlinked subdirectory is skipped. Dotfiles are
+/// excluded, matching the native scan's `hidden: false` glob.
+fn discover_package_entrypoints(package_agent_dir: &Path) -> Result<Vec<String>, CliError> {
+    let extensions_dir = package_agent_dir.join("extensions");
+    let Ok(meta) = std::fs::symlink_metadata(&extensions_dir) else {
+        return Ok(Vec::new());
+    };
+    if !meta.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found = BTreeSet::new();
+    let entries = std::fs::read_dir(&extensions_dir).map_err(|err| io_err(&extensions_dir, err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| io_err(&extensions_dir, err))?;
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|err| io_err(&path, err))?;
+        if file_type.is_dir() {
+            discover_subdir_entrypoints(&extensions_dir, &name, &mut found)?;
+        } else if name.ends_with(".ts") || name.ends_with(".js") {
+            // A regular file — or a symlink, which is reported here and
+            // refused by declared→file validation when declared.
+            found.insert(format!("extensions/{name}"));
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// The entrypoints of one immediate subdirectory of `extensions/`:
+/// declared `package.json` manifest entries win and suppress the index
+/// fallback; otherwise `index.ts` or `index.js` (either presence flags
+/// the subdirectory once).
+fn discover_subdir_entrypoints(
+    extensions_dir: &Path,
+    sub: &str,
+    found: &mut BTreeSet<String>,
+) -> Result<(), CliError> {
+    let subdir = extensions_dir.join(sub);
+    match manifest_extensions(&subdir)? {
+        Some(entries) if !entries.is_empty() => {
+            for entry in &entries {
+                if let Some(rel) = resolve_manifest_entry(&subdir, sub, entry) {
+                    found.insert(rel);
+                }
+            }
+        }
+        _ => {
+            for index in ["index.ts", "index.js"] {
+                if subdir.join(index).is_file() {
+                    found.insert(format!("extensions/{sub}/{index}"));
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `omp.extensions` (or legacy `pi.extensions`) module entries a
+/// subdirectory's `package.json` declares, with `omp` winning over
+/// `pi`. Anything else — an absent file, unparseable JSON, a missing
+/// or non-array key — yields `None`, leaving the index fallback in
+/// effect.
+fn manifest_extensions(subdir: &Path) -> Result<Option<Vec<String>>, CliError> {
+    let manifest = subdir.join("package.json");
+    let bytes = match std::fs::read(&manifest) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_err(&manifest, err)),
+    };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(None);
+    };
+    for key in ["omp", "pi"] {
+        if let Some(array) = json
+            .get(key)
+            .and_then(|section| section.get(EXTENSIONS_KEY))
+            .and_then(serde_json::Value::as_array)
+        {
+            return Ok(Some(
+                array
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_string))
+                    .collect(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve one manifest module entry relative to its subdirectory to a
+/// normalized agent-relative entrypoint path: a directory resolves to
+/// its `index.ts`/`index.js`, and only existing regular files count.
+/// Entries that escape the package agent directory or name nothing
+/// loadable yield `None`, exactly like the native scan ignoring them.
+fn resolve_manifest_entry(subdir: &Path, sub: &str, entry: &str) -> Option<String> {
+    let path = subdir.join(entry);
+    if path.is_dir() {
+        for index in ["index.ts", "index.js"] {
+            if path.join(index).is_file() {
+                return normalize_package_rel(&format!("extensions/{sub}/{entry}/{index}")).ok();
+            }
+        }
+        None
+    } else if path.is_file() {
+        normalize_package_rel(&format!("extensions/{sub}/{entry}")).ok()
+    } else {
+        None
+    }
 }

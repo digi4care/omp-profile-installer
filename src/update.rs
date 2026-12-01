@@ -448,6 +448,26 @@ pub fn run(opts: &UpdateOptions<'_>, out: &mut Vec<String>) -> Result<i32, CliEr
         return Err(err);
     }
 
+    // Reject package-owned extension declaration failures after source
+    // resolution but before the staged Partial registry write, backup
+    // creation, or any target mutation. install::run repeats this under
+    // the registry lock to close source-mutation races.
+    if let Err(err) = install::preflight_undeclared_extensions(
+        &checkout.root,
+        &entry.profile,
+        Some(&agent_dir_text),
+    ) {
+        if !opts.dry_run {
+            prune_source_cache(
+                &source_spec,
+                resolved_commit.as_deref(),
+                opts.state_anchor,
+                out,
+            );
+        }
+        return Err(err);
+    }
+
     if opts.dry_run {
         // Plan only: no lock, no registry write, no target mutation —
         // install::run plans against the same ephemeral checkout.

@@ -14,9 +14,10 @@ The rules tell an agent to follow repository instructions, stay within the user'
 
 ## Package contents
 
-- `config.yml` identifies the package as `omp-profile-example` version `1.1.0`.
+- `config.yml` identifies the package as `omp-profile-example` version `1.1.1`.
 - `agent/RULES.md` contains the example behavior installed into the target profile.
-- `agent/config.yml` is the OMP config overlay installed into the target profile; its `extensions:` entry `./extensions/hello-world.ts` is relative to the package `agent/` directory and resolves to the absolute path of the installed file.
+- `agent/config.yml` is the OMP config overlay installed into the target profile; its `extensions:` entry `./extensions/hello-world.ts` is relative to the package `agent/` directory and resolves to the absolute path of the installed file. Its first line references the bundled schema aid through the modeline `# yaml-language-server: $schema=./profile-config.schema.json`.
+- `agent/profile-config.schema.json` is a narrow, kit-owned JSON Schema editor aid for the `extensions:` field of `agent/config.yml`. It is not a complete OMP config schema — it deliberately permits the other OMP settings it does not describe — and it cannot verify that extension files exist or are declared; that file-to-config check is the author's cross-check plus the installer's pre-mutation validation.
 - `agent/extensions/hello-world.ts` is the bundled Hello World extension that the config entry registers.
 - `CHANGELOG.md` sits beside `config.yml` in this directory and holds the package history; it is already part of the complete package, so no separate changelog copy or assembly step is required.
 
@@ -50,6 +51,6 @@ Omit `--target-profile example` to install into your currently active profile in
 
 ## Adapting this package
 
-For a new profile package, change the package slug, description, and version in `config.yml`; replace `agent/RULES.md` with the package's actual instructions; and add a dated version entry to `CHANGELOG.md` beside `config.yml`. Keep profile-specific design records in the profile repository's own `docs/` directory, outside the installed `agent/` payload.
+For a new profile package, change the package slug, description, and version in `config.yml`; replace `agent/RULES.md` with the package's actual instructions; and add a dated version entry to `CHANGELOG.md` beside `config.yml`. Keep profile-specific design records in the profile repository's own `docs/` directory, outside the installed `agent/` payload. If the package ships extension files, declare every intended entrypoint under `extensions:` in `agent/config.yml` and cross-check the payload's extension files against that list — the installer validates only that declared paths exist, never that shipped files are declared.
 
 The profile website still needs to be built. Once available, it will use the GitHub topic `omp-profile` to discover repositories. Adding this topic is optional: the package remains valid without it, but the website will not find or list that repository through its topic search. The additional topic `omp-profiles` may also be used. These are GitHub repository topics, not `config.yml` tags.

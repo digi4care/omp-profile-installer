@@ -134,7 +134,8 @@ misuse; an empty "Limits" section on a non-trivial profile is a smell.>
 | [`config.yml`](config.yml) | Package manifest: `name`, `version`, `description`, `installable: true` |
 | [`CHANGELOG.md`](CHANGELOG.md) | Package version history; one dated entry per `version` bump |
 | `agent/RULES.md` | Top-level orchestration policy |
-| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest); relative `extensions:` paths resolve against the package `agent/` directory |
+| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest); relative `extensions:` paths resolve against the package `agent/` directory; its first line carries the `# yaml-language-server: $schema=./profile-config.schema.json` modeline when the schema aid is shipped |
+| `agent/profile-config.schema.json` | Kit-owned JSON Schema editor aid for the `extensions:` field of `agent/config.yml` (which requires an `extensions:` array — write `extensions: []` when the profile ships none; a kit convention, not an OMP requirement); deliberately not a complete OMP config schema, and it cannot verify that extension files exist or are declared — that requires the payload cross-check and installer dry run |
 | `agent/agents/` | Agent definitions |
 | `agent/skills/` | Charter skills (if present) |
 

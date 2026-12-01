@@ -4614,6 +4614,272 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
     );
 }
 
+#[test]
+fn package_extension_entrypoint_missing_declaration_fails_dry_run_before_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+
+    let source = local_profile_source(
+        &temp,
+        "local: package\n",
+        &[("extensions/auto-hook.ts", b"export default true;\n")],
+    );
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "missing-extension-declaration", "--dry-run"],
+    );
+    assert!(
+        !dry_run.status.success(),
+        "dry-run accepted an undeclared package extension entrypoint:\n{}",
+        output_text(&dry_run)
+    );
+    let diagnostic = output_text(&dry_run);
+    for expected in ["extensions/auto-hook.ts", "agent/config.yml", "extensions"] {
+        assert!(
+            diagnostic.contains(expected),
+            "diagnostic omitted {expected:?}:\n{diagnostic}"
+        );
+    }
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "undeclared extension failure changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "undeclared extension failure changed installer state"
+    );
+}
+
+#[test]
+fn package_extension_discovery_subdirectory_index_entries_fail_dry_run_before_mutation() {
+    let mut accepted_entrypoints = Vec::new();
+    for entrypoint in ["index.ts", "index.js"] {
+        let temp = TestDir::new();
+        let agent_dir = temp.0.join("destination-agent");
+        fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+        fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+            .expect("failed to seed destination config");
+        fs::write(agent_dir.join("local.txt"), b"keep me\n")
+            .expect("failed to seed destination file");
+
+        let relative_path = format!("extensions/widget/{entrypoint}");
+        let source = local_profile_source(
+            &temp,
+            "local: package\n",
+            &[(relative_path.as_str(), b"export default true;\n")],
+        );
+        let target_before = file_snapshot(&agent_dir);
+        let state_before = file_snapshot(&temp.state_home());
+
+        let dry_run = install_from_source(
+            &temp,
+            &agent_dir,
+            &source,
+            &["--install-id", "missing-subdirectory-index", "--dry-run"],
+        );
+        let diagnostic = output_text(&dry_run);
+        if dry_run.status.success() {
+            accepted_entrypoints.push(format!("{relative_path}:\n{diagnostic}"));
+        } else {
+            assert!(
+                diagnostic.contains(&relative_path),
+                "diagnostic omitted {relative_path:?}:\n{diagnostic}"
+            );
+        }
+        assert_eq!(
+            file_snapshot(&agent_dir),
+            target_before,
+            "undeclared extension failure changed destination files"
+        );
+        assert_eq!(
+            file_snapshot(&temp.state_home()),
+            state_before,
+            "undeclared extension failure changed installer state"
+        );
+    }
+
+    assert!(
+        accepted_entrypoints.is_empty(),
+        "dry-run accepted undeclared package extension entrypoints:\n{}",
+        accepted_entrypoints.join("\n")
+    );
+}
+
+#[test]
+fn package_extension_discovery_package_manifest_entrypoint_fails_dry_run_before_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+
+    let source = local_profile_source(
+        &temp,
+        "local: package\n",
+        &[
+            (
+                "extensions/widget/package.json",
+                br#"{"omp":{"extensions":["./hook.ts"]}}"#,
+            ),
+            ("extensions/widget/hook.ts", b"export default true;\n"),
+        ],
+    );
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "missing-package-manifest-entrypoint",
+            "--dry-run",
+        ],
+    );
+    let diagnostic = output_text(&dry_run);
+    assert!(
+        !dry_run.status.success(),
+        "dry-run accepted an undeclared package.json extension entrypoint:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("extensions/widget/hook.ts"),
+        "diagnostic omitted the package.json extension entrypoint:\n{diagnostic}"
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "undeclared extension failure changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "undeclared extension failure changed installer state"
+    );
+}
+
+#[test]
+fn package_extension_discovery_helper_only_nested_source_dry_runs() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    let source = local_profile_source(
+        &temp,
+        "local: package\n",
+        &[("extensions/lib/helper.ts", b"export const helper = true;\n")],
+    );
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "helper-only-extension-source", "--dry-run"],
+    );
+
+    assert_success(&dry_run);
+    assert!(
+        !agent_dir.exists(),
+        "dry-run created the destination agent directory"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "dry-run created installer state for helper-only extension source"
+    );
+}
+
+#[test]
+fn package_extension_discovery_update_rejects_new_entrypoint_before_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    let source = local_profile_source_with_version(
+        &temp,
+        "local: package\n",
+        &[("payload.txt", b"installed payload\n")],
+        "1.0.0",
+    );
+    let install_id = "update-adds-undeclared-extension";
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let profile_dir = source.join("profiles").join(PROFILE);
+    fs::write(
+        profile_dir.join("config.yml"),
+        format!(
+            "name: {PROFILE}\nversion: 1.0.1\ndescription: installer fixture\ninstallable: true\n"
+        ),
+    )
+    .expect("failed to bump fixture profile version");
+    let added_entrypoint = profile_dir.join("agent/extensions/new-hook.ts");
+    fs::create_dir_all(
+        added_entrypoint
+            .parent()
+            .expect("entrypoint path has no parent"),
+    )
+    .expect("failed to create package extensions directory");
+    fs::write(&added_entrypoint, b"export default true;\n")
+        .expect("failed to add undeclared package extension entrypoint");
+
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+    let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", install_id]);
+    let diagnostic = output_text(&updated);
+
+    assert!(
+        !updated.status.success(),
+        "update accepted a newly added undeclared package extension entrypoint:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("extensions/new-hook.ts"),
+        "diagnostic omitted the new package extension entrypoint:\n{diagnostic}"
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "failed extension update changed installed target files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "failed extension update changed installer state"
+    );
+}
+
+#[test]
+fn package_extensions_empty_list_accepts_no_extension_entrypoints() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    let source = local_profile_source(&temp, "extensions: []\n", &[]);
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "empty-extensions", "--dry-run"],
+    );
+
+    assert_success(&dry_run);
+    assert!(
+        !agent_dir.exists(),
+        "dry-run created the destination agent directory"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "dry-run created installer state for an extension-free package"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn package_extensions_dry_run_reports_named_profile_and_resolved_path_without_writing() {
@@ -4947,6 +5213,8 @@ fn package_extensions_preserve_candidate_and_update_contract() {
         b"updated hook\n",
     )
     .expect("failed to add updated package hook");
+    fs::remove_file(source_agent.join("extensions/first-hook.ts"))
+        .expect("failed to remove replaced package hook");
     let updated =
         run_cli_without_agent_dir(&temp, &["update", "--install-id", "extension-candidate"]);
     assert_success(&updated);
@@ -5319,6 +5587,8 @@ fn edited_config_extension_update_replaces_only_the_owned_hook() {
     .expect("failed to update package config");
     fs::write(source_agent.join("extensions/new-hook.ts"), b"new hook\n")
         .expect("failed to add updated package hook");
+    fs::remove_file(source_agent.join("extensions/old-hook.ts"))
+        .expect("failed to remove replaced package hook");
 
     let updated = run_cli_without_agent_dir(
         &temp,

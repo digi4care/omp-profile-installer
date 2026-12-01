@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=./profile-config.schema.json
 # OMP config overlay installed into the selected target profile (distinct
 # from this package's root config.yml manifest). The relative extension
 # path below resolves against this package's agent/ directory; the

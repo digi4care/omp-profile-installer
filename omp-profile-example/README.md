@@ -27,7 +27,35 @@ Agree on the profile's purpose, intended users, tasks, behavior, extra instructi
 
 ## AI-assisted workflow
 
-> Read this kit's package specification, README template, and example before editing. Create a standalone OMP profile for **[purpose]** in **[target repository]**. Ask me about missing users, tasks, behavior, extra instructions, prerequisites, tools/configuration, boundaries, or non-goals; do not invent them. Follow the package specification exactly. Keep the human-facing README and design records at the repository root and in its `docs/`; put `config.yml`, `CHANGELOG.md`, and `agent/` at the repository root. Make the profile README explain its behavior and limits. Keep the one `CHANGELOG.md` beside `config.yml`, bump SemVer for package changes, and record each version. Do not install into a live OMP profile. Validate with `omp-profile list --source .` and an install dry-run using `--source .`, then report assumptions, changed files, and exact checks.
+> Use the `profile-authoring` skill (`.agents/skills/profile-authoring/SKILL.md`).
+> For exploratory requests, research and design only; this prompt explicitly
+> requests profile creation. Read the package specification, README template,
+> and example first. Pin the target OMP version, then research its capability
+> through the developer map, version-matched docs, source, and tests.
+>
+> Ask about missing users, tasks, behavior, tools, prerequisites, boundaries,
+> or non-goals; do not invent them. Follow the package specification exactly:
+> root `config.yml` is the installer manifest, `agent/config.yml` is the OMP
+> overlay, and only `agent/` is installed. Keep root README/docs accurate;
+> bump package SemVer and add a dated changelog entry for payload changes.
+>
+> If `agent/config.yml` exists, use the local
+> `# yaml-language-server: $schema=./profile-config.schema.json` modeline and
+> keep `extensions:` present (`[]` when none). Every intended extension entry
+> point in the payload must be listed there. The schema checks the config
+> shape, not sibling files. The install dry-run fails fast on any
+> OMP-discoverable entrypoint under `agent/extensions/` (top-level
+> `.ts`/`.js`, one-level subdirectory `index.ts`/`index.js`, or a
+> subdirectory `package.json` `omp.extensions` entry) that is missing from
+> `extensions:`; helper files are not flagged. Extension modules outside that
+> canonical location — elsewhere in `agent/` or at absolute external paths —
+> cannot be inferred automatically, so still compare the payload's extension
+> files against the `extensions:` entries yourself.
+>
+> Do not install into a live OMP profile or commit, push, or publish unless
+> explicitly requested. Validate with `omp-profile list --source .` and an
+> install dry-run using `--source .`; report assumptions, changed files, and
+> exact checks.
 
 ## Versioning and updates
 

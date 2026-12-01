@@ -238,6 +238,19 @@ path of the copied file under the selected target agent directory, and only
 the selected named profile's config is changed — never the global config or
 another named profile. Absolute entries are kept unchanged.
 
+On install, update, and dry-run the installer also preflights the payload's
+canonical extension directory, `agent/extensions/`, for the entrypoints OMP
+itself discovers and loads (OMP v19.4.0): top-level `.ts`/`.js` files,
+one-level subdirectory `index.ts`/`index.js` files, and subdirectory
+`package.json` `omp.extensions` (or legacy `pi.extensions`) entries. Any
+such loadable entrypoint missing from `extensions:` fails the command before
+anything is mutated, with a diagnostic naming the undeclared file. Helper
+files are not entrypoints: a `.ts` file nested below the discovery depth, or
+a subdirectory with neither a matching index file nor a manifest entry, is
+never flagged. Extension modules outside `agent/extensions/` — elsewhere in
+`agent/` or at absolute external paths — cannot be inferred automatically;
+declaring those remains the package author's responsibility.
+
 The selected config mode applies as usual for everything else. Under
 `--config-merge` the merge is idempotent: existing entries are preserved and
 already-registered resolved paths are not duplicated.

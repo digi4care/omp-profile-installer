@@ -418,6 +418,37 @@ pub fn preflight_replace_ownership(
     refuse_replace_over_sibling_ownership(&cross_alias, &sibling_extensions, agent_dir)
 }
 
+/// Read-only preflight for package-owned extension declarations. Update
+/// uses this after source resolution but before staging a Partial registry
+/// entry or touching its target; `run` repeats the same check under the
+/// registry lock before mutation.
+pub fn preflight_undeclared_extensions(
+    profile_root: &Path,
+    profile: &str,
+    agent_dir: Option<&str>,
+) -> Result<(), CliError> {
+    let profile_dir = profile::find_profile(profile_root, profile, true)?;
+    let agent_dir = resolve_agent_dir(agent_dir)?;
+    let package_config_path = profile_dir.join("agent").join(yamlwork::CONFIG_NAME);
+    if fsx::is_symlink(&package_config_path) {
+        return Ok(());
+    }
+    let package_model = match read_source_config(&package_config_path)? {
+        Some(bytes) => {
+            let doc = yamlwork::parse_config(&bytes, "profile package config")?;
+            yamlwork::migrate(&doc);
+            yamlwork::model_of(&doc, "profile package config")?
+        }
+        None => Value::Map(BTreeMap::new()),
+    };
+    let extension_plan = extensions::resolve_package_extensions(
+        &profile_dir.join("agent"),
+        &agent_dir,
+        &package_model,
+    )?;
+    extensions::check_undeclared_extensions(&profile_dir.join("agent"), &extension_plan)
+}
+
 /// Read-only preflight for `cmd_install`: refuse incompatible config
 /// types before the caller acquires the registry lock, which creates the
 /// state home — a visible side effect a refused install must not leave
@@ -446,11 +477,12 @@ pub fn preflight_config_types(
         }
         None => Value::Map(BTreeMap::new()),
     };
-    // Package-relative `extensions:` entries are validated here as well
-    // as in `run` (which repeats the check under the lock), so a
-    // traversal, missing, non-regular, or symlinked entry refuses the
-    // install before the registry lock creates the state home.
-    extensions::resolve_package_extensions(&profile_dir.join("agent"), &agent_dir, &package_model)?;
+    let extension_plan = extensions::resolve_package_extensions(
+        &profile_dir.join("agent"),
+        &agent_dir,
+        &package_model,
+    )?;
+    extensions::check_undeclared_extensions(&profile_dir.join("agent"), &extension_plan)?;
     let config_path = agent_dir.join(yamlwork::CONFIG_NAME);
     if !config_path.is_file() || fsx::is_symlink(&config_path) {
         // `run` refuses symlinked configs with its own exact wording; the
@@ -854,6 +886,11 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         &agent_dir,
         &package_model,
     )?;
+    // Same reverse check as `preflight_config_types` and the update
+    // preflight, repeated under the lock: an entrypoint shipped in
+    // `agent/extensions/` but missing from the declared `extensions:`
+    // list refuses the install before any mutation.
+    extensions::check_undeclared_extensions(&profile_dir.join("agent"), &extension_plan)?;
     if !extension_plan.is_empty() {
         let doc = package_doc
             .as_mut()
