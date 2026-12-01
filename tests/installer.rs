@@ -6100,6 +6100,61 @@ fn config_extension_regression_created_config_preserves_user_comment_on_remove()
         "remove retained the package-owned extension registration:\n{after_remove}"
     );
 }
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_created_config_preserves_empty_mapping_on_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-empty-mapping-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/only-hook.ts\n",
+        &[("extensions/only-hook.ts", b"package hook\n")],
+    );
+    let hook_path = agent_dir
+        .join("extensions/only-hook.ts")
+        .display()
+        .to_string();
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let candidate_config =
+        fs::read_to_string(&active_config).expect("candidate install removed active config");
+    assert_eq!(
+        candidate_config.matches(&hook_path).count(),
+        1,
+        "candidate config should contain only one owned extension registration:\n{candidate_config}"
+    );
+    assert!(
+        !candidate_config.contains("user_setting"),
+        "candidate config unexpectedly contains the user-owned setting:\n{candidate_config}"
+    );
+
+    fs::write(
+        &active_config,
+        format!("user_setting: {{}}\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to add the sole user-owned empty mapping");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        active_config.is_file(),
+        "remove deleted the active config containing a user-owned empty mapping"
+    );
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    assert!(
+        after_remove.contains("user_setting: {}"),
+        "remove dropped the user's empty mapping:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(&hook_path),
+        "remove retained the package-owned extension registration:\n{after_remove}"
+    );
+}
 
 #[cfg(unix)]
 #[test]
