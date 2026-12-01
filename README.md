@@ -589,19 +589,11 @@ A profile payload is a package root containing a `config.yml` manifest
 (`name`, `version`, `description`, `installable: true`)
 plus an `agent/` overlay; catalog packages live at `profiles/<slug>/`. The
 package manifest `config.yml` is distinct from the overlay's
-`agent/config.yml`, which the selected config mode handles separately. Candidate may publish raw bytes as `config.yml.new`; replacement
-installs raw bytes as the active config; merge performs structural merging.
-`extensions:` entries in `agent/config.yml` may be relative to the package
-`agent/` directory; the installer validates each relative entry (inside
-`agent/`, a regular file, no symlink) before any mutation and resolves it to
-the absolute path of the copied file under the selected target agent
-directory, changing only the selected named profile's config — absolute
-entries are kept unchanged, and merge deduplicates already-registered
-resolved paths. Registering the resolved entries in a pre-existing or
-user-edited active config is the single exception to candidate-mode
-`config.yml.new` protection; every other package setting keeps that
-protection. See the [installer guide](docs/installer-guide.md#package-relative-extension-paths)
-for the full contract.
+`agent/config.yml`, which the selected config mode handles separately — the
+mode mechanics are described under Config modes above, and the
+package-relative `extensions:` resolution and registration contract (the
+single exception to candidate-mode protection) is specified in the
+[installer guide](docs/installer-guide.md#package-relative-extension-paths).
 `agent/skills/*` can be routed to a separate root with `--skills-dir`. The
 installer rejects symlinks and unsafe relative paths inside the overlay.
 Catalog source trees need no hand-maintained index file.

@@ -2,32 +2,48 @@
 
 ## Project Overview
 
-`omp-profile` is a Rust CLI for discovering and installing versioned profile package overlays into OMP target profiles. Sources may be standalone package roots (`config.yml` plus `agent/`) or external catalogs with `profiles/<slug>/config.yml`. This repository bundles no profile catalog; `list` and `install` require an explicit `--source`. The tool supports listing, install/dry-run, status, update, removal, profile discovery, and signed self-update. There is no server component.
+`omp-profile` is a Rust CLI for discovering and installing versioned profile-package overlays into Oh My Pi (OMP) target profiles. Sources may be a standalone package root (`config.yml` plus `agent/`) or an external catalog (`profiles/<slug>/config.yml`). This repository bundles no profile catalog; commands that list or install packages require an explicit `--source`. There is no server component.
 
 ## Architecture & Data Flow
 
-CLI parsing and orchestration in `src/main.rs` resolve a package source (`src/source.rs`), validate its manifest and overlay (`src/profile.rs`), resolve the target profile (`src/profiles.rs`), then plan and apply filesystem changes (`src/install.rs` / `src/remove.rs`). Ownership manifests in `src/state.rs` support safe removal; `src/registry.rs` stores install-ID/source metadata. `src/update.rs` and `src/status.rs` use this state for refresh and freshness checks.
+`src/main.rs` parses and dispatches CLI commands. The main install path resolves a source in `src/source.rs`, discovers and validates its package in `src/profile.rs`, resolves the OMP target in `src/profiles.rs`, then plans and applies filesystem changes through `src/install.rs`. Update and removal reuse the same ownership and safety boundaries.
 
-Important invariants: installation plans before mutation and rejects collisions; apply rechecks live files and rolls back failures. Removal preserves user edits. The installer rejects symlinked components in managed paths and uses descriptor-anchored filesystem operations in `src/anchored.rs`, the only scoped `unsafe` boundary. External processes are invoked with argv, not shell strings. Keep JSON output to one document on stdout; errors go to stderr.
+`src/state.rs` stores per-install ownership manifests; `src/registry.rs` stores install metadata and serializes mutations with a lock. Manifests, not registry metadata, are authoritative for owned files and config changes. `src/anchored.rs` is the only scoped `unsafe` boundary and provides descriptor-anchored filesystem access. Signed self-update is handled by `src/self_update.rs`.
 
 ## Key Directories
 
-- `src/` — CLI and installer implementation; `src/anchored.rs` implements anchored filesystem operations, with tests in `src/anchored/tests.rs`.
-- `tests/` — end-to-end CLI, installer contract, and regression suites.
-- The standalone profile repositories are separate Git repositories outside this installer checkout; their package roots are not bundled here.
-- `profiles/<slug>/` — catalog layout supported only when present in an explicitly selected source; this repository has no bundled catalog.
-- `docs/` — project-wide installer guidance. The profile README template lives at `omp-profile-example/docs/PROFILE-README-TEMPLATE.md`. Local profile documents are archived outside Git and are neither package source nor publishable content.
-- `.github/workflows/` — Rust gates and release automation.
+- `src/` — CLI, package/source handling, target resolution, filesystem mutation, state, and self-update.
+- `src/anchored/tests.rs`, `src/profiles/tests.rs` — focused module-level filesystem and profile tests.
+- `tests/` — CLI, installer-contract, and regression integration tests.
+- `scripts/` — canonical Rust gate and signed release installer.
+- `.github/workflows/` — Rust gates, release automation, and reusable profile-package validation.
+- `docs/` — installer and Rust development guidance; `RELEASING.md` documents the signing/release procedure.
+- `omp-profile-example/` — example standalone profile package and package-authoring guidance.
+- `.beads/` — this repository's Rust Beads tracker data.
 
 ## Development Commands
 
-Use the pinned Rust toolchain and lockfile. The canonical gate is:
+Run the canonical formatting, lint, and test gate in the pinned container:
 
 ```sh
 scripts/rust-gates.sh
 ```
 
-It runs formatting, Clippy with warnings denied, and the full test suite in the pinned Docker image. For the warm-cache development container:
+Focused installer contract tests:
+
+```sh
+cargo test --locked --test installer
+```
+
+List a package from an explicit source and dry-run an install:
+
+```sh
+cargo run --locked -- list --source <repo-or-path>
+cargo run --locked -- install --profile <slug> --source <repo-or-path> \
+  --dry-run --agent-dir "$(mktemp -d)/agent"
+```
+
+The target directory basename for `--agent-dir` must be `agent`. For a warm-cache dev container:
 
 ```sh
 docker compose up -d --build
@@ -35,166 +51,40 @@ docker compose exec rust ./scripts/rust-gates.sh
 docker compose down
 ```
 
-Focused installer tests: `cargo test --locked --test installer`. Run locally with `cargo run --locked -- list --source <repo-or-path>`; dry-run an install with `cargo run --locked -- install --profile <slug> --source <repo-or-path> --dry-run --agent-dir "$(mktemp -d)/agent"` (target directory basename must be `agent`). Release builds use `cargo build --release --locked --target <target>`.
+For release builds, use `cargo build --release --locked --target <target>`; consult `RELEASING.md` before changing release behavior.
 
 ## Code Conventions & Common Patterns
 
-- Follow existing Rust module patterns; modules document guarantees and failure behavior. Keep changes small and avoid dependencies or abstractions without a concrete need.
-- Use the shared `CliError` and path-aware I/O error helpers; expected failures should be returned, not panicked.
-- Preserve deterministic ordering (`BTreeMap`/`BTreeSet`), atomic writes, locking, rollback, and owner-only state permissions where applicable.
-- Validate untrusted input at boundaries. Fail closed on malformed state, symlinks, and signature/checksum failures.
-- Keep unsafe code confined to `src/anchored.rs`, with safety comments. The crate denies unsafe code by default.
-- Command handlers capture output for human/JSON rendering rather than printing ad hoc. Parse SemVer with the existing parser; do not replace it with string splitting.
-- Rust tests use descriptive snake_case names, standard `#[test]` assertions, isolated temporary directories, and controlled HOME/XDG environment. Follow local test helpers rather than adding a test dependency.
+- Keep changes small; follow existing Rust module boundaries. Avoid new dependencies or abstractions without a concrete need.
+- Return typed `CliError` values and use the path-aware I/O helpers in `src/error.rs`; command handlers capture output for `main` to render rather than printing ad hoc.
+- Preserve the output contract: one JSON document on stdout; errors on stderr. Invoke external programs with `std::process::Command` argv, never shell strings.
+- Plan before mutation, repeat race-sensitive preflights under the registry lock, recheck live files before replacement, and roll back only changes made by the current operation. Preserve user edits during removal.
+- Keep filesystem access fail-closed: route managed-tree operations through `src/anchored.rs`; keep `unsafe` inside its scoped boundary; reject unexpected symlinks and ambiguous state.
+- Use deterministic collections/order, atomic writes, and private state permissions. Use the `semver` crate for versions; never parse versions with ad hoc string splitting. Config modes are per-command, not persisted.
+- Tests use descriptive `snake_case` names, standard assertions, isolated temporary directories, and controlled HOME/XDG environment. Reuse local test helpers; assert observable success and failure/rollback behavior.
+- Profile-package changes require a SemVer bump in that package's `config.yml` and a dated `CHANGELOG.md` entry in the same change. Package versions are independent of the CLI version.
+- When creating or publishing a standalone profile repository (the `omp-profile-example/` layout), also complete its GitHub metadata before claiming it done: set the repository Description to a concise summary consistent with the package `config.yml` `description`, and add the `omp-profile` topic plus `omp-profiles` where possible (both preferred). These are GitHub repository settings, not `config.yml` tags; they govern website discoverability, not package validity. If the metadata cannot be set (no access, missing repository, or no suitable tool), report the exact outstanding action instead of claiming completion. Never edit metadata on an unrelated repository. See `omp-profile-example/docs/PROFILE-PACKAGE-SPEC.md`.
 
 ## Important Files
 
-- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — crate metadata, locked dependencies, and Rust 1.100.0 toolchain (edition 2024).
-- `README.md` — user-facing features, architecture, and CLI usage.
-- `CONTRIBUTING.md`, `docs/rust-development-guide.md` — contribution workflow, verification, and Rust development guidance.
-- `docs/installer-guide.md` — installer behavior and troubleshooting.
-- `scripts/rust-gates.sh` — canonical local/CI quality gate.
-- `scripts/install-release.sh`, `keys/omp-profile-release-public.pem` — signed bootstrap trust material; keep embedded and file keys synchronized when rotating.
-- `compose.yaml`, `Dockerfile` — pinned development container and toolchain.
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — crate metadata, locked dependencies, and pinned toolchain.
+- `src/main.rs` — CLI commands and output contract; `src/install.rs`, `src/remove.rs`, `src/anchored.rs` — mutation and filesystem safety boundaries.
+- `scripts/rust-gates.sh` — the shared local/CI quality-gate entry point.
+- `.github/workflows/rust-gates.yml` — path-filtered Rust gate; a skipped job is not evidence for that domain.
+- `CONTRIBUTING.md`, `docs/installer-guide.md`, `docs/rust-development-guide.md` — contributor, user, and development guidance.
+- `RELEASING.md`, `scripts/install-release.sh`, `keys/omp-profile-release-public.pem` — signed release trust chain. Key rotation must update the public PEM and the key embedded in the installer script together.
+- `~/projects/opencode-agents/research/` contains a substantial collection of cross-project research notes. Use them as context, not as authoritative evidence of this repository's behavior; verify relevant claims against this checkout.
 
 ## Runtime/Tooling Preferences
 
-Rust 1.100.0 is pinned in `rust-toolchain.toml`; use Cargo with `--locked` for checks and builds. Docker is the supported path for the canonical gate; Compose caches Cargo artifacts. This is a Unix-focused project (Linux and macOS release targets); Windows is not supported. Runtime integrations use `git` for remote sources and `omp` for profile resolution. Release installation requires POSIX `sh`, `curl`, `openssl`, `tar`, and platform checksum tools (`sha256sum` on Linux, `shasum` on macOS).
+Rust **1.100.0** is pinned in `rust-toolchain.toml`; use Cargo with `--locked`. The supported development path is Docker/Compose with the pinned Rust image. Release targets are Linux x86_64 (static musl), Intel macOS, and Apple Silicon macOS; Windows is not supported. Remote-source and OMP profile resolution use the external `git` and `omp` tools.
+
+For issue tracking, use Rust `br` with `.beads/`; do not use Go `bd`. Discover work with `br ready --json`, pass an explicit `--actor` when claiming, and use only `bv --robot-*` flags—bare `bv` starts a blocking TUI. Do not sync, stage, commit, or push unless explicitly requested. Run `br sync --flush-only` only when explicitly preparing a JSONL handoff; never auto-sync at session end.
+
+To discover agent-related tracker options, use `br --help | grep -i agents` or `bv --help | grep -i agents`; for `br agents` details, use `br agents --help`. Review the output before acting: `br agents --add/--remove/--update` and `bv --agents-*` can modify `AGENTS.md`; do not run those mutations unless explicitly requested.
 
 ## Testing & QA
 
-Tests use Rust's built-in harness: unit tests live beside modules and integration tests are `tests/cli.rs`, `tests/installer.rs`, and `tests/regressions.rs`. Run the focused installer contract suite for installer/profile-discovery changes, and `scripts/rust-gates.sh` for the full format, lint, and test gate. No enforced coverage percentage is configured. Keep filesystem tests deterministic and isolated; assert observable behavior, including failure and rollback cases. Report the exact checks run; CI jobs are path-filtered, so a skipped job does not verify its domain.
+Tests use Rust's built-in `#[test]` harness: unit tests live beside modules and integration suites are `tests/cli.rs`, `tests/installer.rs`, and `tests/regressions.rs`. Integration tests run the compiled binary with isolated temporary HOME/XDG directories; CLI tests use fake external tools where needed. Keep tests deterministic and isolated; no coverage percentage is enforced.
 
-Profile payload changes also require a version bump in the package's `config.yml` and a dated entry in that package's `CHANGELOG.md` in the same change. Package versions are independent of the CLI crate version.
-
-## Beads tracker for this repository
-
-This repository uses the Rust `br` (beads_rust) tracker for `.beads`; do not use the Go `bd` CLI here. Use `br ready --json` for work discovery and pass an explicit `--actor` when claiming issues. Use `bv --robot-*` for noninteractive triage; never run bare `bv` in automation. This repository-specific policy overrides generic examples in the generated Beads block below: do not sync, stage, commit, or push unless the task explicitly requests it. Run `br sync --flush-only` only when explicitly preparing JSONL for a handoff; never auto-sync at session end.
-
-
-
-<!-- bv-agent-instructions-v8 -->
-
----
-
-## Beads Workflow Integration
-
-This project uses a Beads tracker—either the Go `bd` CLI or the Rust `br` CLI—for issue tracking, plus [beads_viewer](https://github.com/Dicklesworthstone/beads_viewer) (`bv`) for graph-aware triage. Issues are stored in `.beads/`. `bv` auto-discovers supported JSONL exports, including `.beads/issues.jsonl` and legacy `.beads/beads.jsonl`.
-
-**Choose the tracker CLI from this repository's instructions and configuration.** Use `bd` commands in a Go Beads workspace and `br` commands in a beads_rust workspace. Do not run both trackers against the same workspace or infer the tracker solely from the JSONL filename.
-
-### Using bv as an AI sidecar
-
-bv is a graph-aware triage engine for Beads projects. Instead of parsing .beads/issues.jsonl / .beads/beads.jsonl directly or hallucinating graph traversal, use robot flags for deterministic, dependency-aware outputs with precomputed metrics (PageRank, betweenness, critical path, cycles, HITS, eigenvector, k-core).
-
-**Scope boundary:** bv handles *what to work on* (triage, priority, planning). The selected tracker CLI (`bd` or `br`) handles creating, claiming, modifying, and closing beads.
-
-**CRITICAL: Use ONLY --robot-* flags. Bare bv launches an interactive TUI that blocks your session.**
-
-#### The Workflow: Start With Triage
-
-**`bv --robot-triage` is your single entry point.** Its `triage` object contains:
-- `quick_ref`: at-a-glance counts + top 3 picks
-- `recommendations`: ranked actionable items with scores, reasons, unblock info
-- `quick_wins`: low-effort high-impact items
-- `blockers_to_clear`: items that unblock the most downstream work
-- `project_health`: status/type/priority distributions, graph metrics
-- `commands`: copy-paste shell commands for next steps
-
-```bash
-bv --robot-triage        # THE MEGA-COMMAND: start here
-bv --robot-next          # Minimal: just the single top pick + claim command
-
-# TOON output (--format toon): a compact tabular encoding. Measured on this
-# repository it is 7% smaller than JSON for --robot-graph but 9-15% LARGER for
-# nested payloads (--robot-triage, --robot-plan, --robot-insights,
-# --robot-label-health); use --stats to see both sizes before adopting it.
-# TOON encoding shells out to the tru binary. With no encoder installed,
-# --format toon prints a fallback warning, emits JSON with output_format "json",
-# and --stats prints no sizes at all.
-bv --robot-graph --format toon
-bv --robot-triage --format toon --stats
-```
-
-By default, `triage.recommendations` and `triage.quick_ref.top_picks` surface ready, actionable leaf work (pass `--robot-include-inactive` to inspect blocked, deferred, parked, or umbrella epic items; assigned `in_progress` items remain marked `claimable=false`). A suggested action records its original local ID, working directory, and tracker route. Use that route rather than a namespaced display ID or an unrelated current directory. Inspect current tracker state before execution: analysis does not reserve work or guarantee that a later claim succeeds.
-
-#### Other bv Commands
-
-| Command | Returns |
-|---------|---------|
-| `--robot-plan` | Parallel execution tracks with unblocks lists |
-| `--robot-priority` | Priority misalignment detection with confidence |
-| `--robot-insights` | Full metrics: PageRank, betweenness, HITS, eigenvector, critical path, cycles, k-core |
-| `--robot-alerts` | Stale issues, blocking cascades, priority mismatches |
-| `--check-drift --robot-drift` | Baseline drift evaluation + live issue health alerts |
-| `--robot-suggest` | Hygiene: duplicates, missing deps, label suggestions, cycle breaks |
-| `--robot-diff --diff-since <ref>` | Changes since ref: new/closed/modified issues |
-| `--bead-history <id>` | Single-bead lifecycle events and correlated git commits |
-| `--robot-graph [--graph-format=json\|dot\|mermaid]` | Dependency graph export |
-
-Robot analysis commands default to JSON; `--format toon` selects TOON, and `--robot-help` defaults to text. In JSON mode, `--graph-format=dot` or `mermaid` puts diagram text in the `graph` field (`bv --robot-graph --graph-format=dot | jq -r .graph`).
-
-#### Scoping & Filtering
-
-```bash
-bv --robot-plan --label backend              # Scope to label's subgraph
-bv --robot-insights --as-of HEAD~30          # Historical point-in-time
-bv --recipe actionable --robot-plan          # Pre-filter: ready to work (no blockers)
-bv --recipe high-impact --robot-triage       # Pre-filter: top PageRank scores
-```
-
-### Tracker Commands for Issue Management
-
-Use exactly one command family, matching the tracker configured for the repository.
-
-#### Rust beads_rust (`br`)
-
-Use `br` 0.6.0 or newer when executing saved claim commands. It rechecks
-deferred status and future `defer_until` values when the claim runs, so a
-recommendation captured before a deferral cannot bypass it. This requirement
-applies to executing tracker claims.
-
-```bash
-br ready --json                       # Show issues ready to work (no blockers)
-br list --status=open --json          # All open issues
-br show <id> --json                   # Full issue details with dependencies
-br create --title="..." --type=task --priority=2 --json
-br update <id> --claim --json         # Claim for the current actor and start work
-br close <id> --reason="Completed" --json
-br close <id1> <id2> --reason="Completed" --json
-br sync --flush-only                  # Export DB to JSONL after Beads mutations
-```
-
-#### Go Beads (`bd`)
-
-```bash
-bd ready --json                       # Show issues ready to work
-bd show <id> --json                   # Full issue details
-bd create "..." -t task -p 2 --json
-bd update <id> --claim --json         # Atomically claim work
-bd close <id> --json
-bd dep add <issue> <depends-on>
-bd export -o .beads/issues.jsonl        # Refresh the compatibility export read by bv
-```
-
-### Workflow Pattern
-
-1. **Triage**: Run `bv --robot-triage` to find the highest-impact actionable work
-2. **Verify**: Check the selected tracker's `show`/`ready` output before claiming
-3. **Claim**: Use `br update <id> --claim --json` or `bd update <id> --claim --json`
-4. **Work**: Implement the task
-5. **Complete**: Use the selected tracker's `close` command
-6. **Refresh for bv**: Run `br sync --flush-only` or the `bd export` command above so the JSONL export is current
-
-### Key Concepts
-
-- **Dependencies**: Issues can block other issues. `br ready --json` and `bd ready --json` show unblocked work.
-- **Priority**: P0=critical, P1=high, P2=medium, P3=low, P4=backlog (use numbers 0-4, not words)
-- **Types**: task, bug, feature, epic, chore, docs, question
-- **Blocking**: Use `br dep add <issue> <depends-on>` or `bd dep add <issue> <depends-on>` to add dependencies
-
-### Git Policy
-
-Tracker commands do not grant permission to commit or push application code. Follow this repository's own git and tracker instructions before staging, committing, syncing, or pushing. If the repository says "commit only when asked," that rule overrides any generic workflow advice.
-
-<!-- end-bv-agent-instructions -->
+`scripts/rust-gates.sh` runs `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` in the pinned Rust container. CI invokes the same script but is path-filtered, so a skipped job does not verify the code or behavior in question. Report exact commands and observed results; if a check was not run, say so and give the reason.

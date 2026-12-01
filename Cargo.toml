@@ -26,6 +26,14 @@ sha2 = "0.10"
 semver = "1"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 percent-encoding = "2"
+# Gitignore-semantics matching for package extension discovery: OMP's
+# native extensions scan honors `.gitignore`/`.ignore` files inside the
+# shipped `agent/extensions/` tree, and no hand-rolled matcher
+# reproduces gitignore semantics (negation, dir-only patterns,
+# anchoring). The walker is rooted at `agent/extensions` with parent,
+# global, and exclude-file lookups disabled so only shipped ignore
+# files apply and source-checkout state cannot leak in.
+ignore = "0.4"
 # Descriptor-anchored filesystem operations (openat family, O_NOFOLLOW):
 # the TOCTOU mitigation pins directory descriptors once per command and
 # performs every mutation and read-verification relative to them. Direct

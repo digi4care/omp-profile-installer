@@ -23,15 +23,29 @@ Agree on the profile's purpose, intended users, tasks, behavior, extra instructi
 2. Copy the *contents* of `profile/` into the root of the new profile repository, so `config.yml`, `CHANGELOG.md`, and `agent/` sit at the repository root. That root-level layout is what `github:OWNER/REPO` source resolution reads; keep the human-facing `README.md` and profile-specific design records at the repository root and in its `docs/` as well — only `agent/` is installed.
 3. Replace the example slug, description, rules, and README content with the approved profile requirements. The README must explain what the profile does, what instructions it adds, prerequisites, limits, and how to install or use it. Link to the [installer repository](https://github.com/digi4care/omp-profile-installer) so readers can find the installer.
 4. Only files under `agent/` are installed.
-5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. The profile website still needs to be built; once available, it will use the GitHub topic `omp-profile` to discover repositories. Adding this topic is optional: repositories without it remain valid but will not be found through the website's topic search. The additional topic `omp-profiles` may also be used. These are GitHub repository topics, not `config.yml` tags.
+5. Validate the assembled package, then commit and publish the manifest, payload, repository-root README, and `CHANGELOG.md` together. Also set the repository's Description and GitHub topics as the specification's [GitHub repository metadata and discoverability](docs/PROFILE-PACKAGE-SPEC.md#github-repository-metadata-and-discoverability) section requires — that metadata lives on the repository itself, not in `config.yml`.
 
 ## AI-assisted workflow
 
-> Read this kit's package specification, README template, and example before editing. Create a standalone OMP profile for **[purpose]** in **[target repository]**. Ask me about missing users, tasks, behavior, extra instructions, prerequisites, tools/configuration, boundaries, or non-goals; do not invent them. Follow the package specification exactly. Keep the human-facing README and design records at the repository root and in its `docs/`; put `config.yml`, `CHANGELOG.md`, and `agent/` at the repository root. Make the profile README explain its behavior and limits. Keep the one `CHANGELOG.md` beside `config.yml`, bump SemVer for package changes, and record each version. Do not install into a live OMP profile. Validate with `omp-profile list --source .` and an install dry-run using `--source .`, then report assumptions, changed files, and exact checks.
+> Use the repository-local skill `omp-profile-authoring`
+> (`.agents/skills/omp-profile-authoring/SKILL.md`). It is the single entry
+> point for authoring a new standalone Oh My Pi (OMP) profile package or
+> changing an existing one; it routes internally between its scaffolding
+> reference (package and repository structure) and its development reference
+> (researching OMP capabilities and designing or changing profile behavior).
+>
+> Read the [package specification](docs/PROFILE-PACKAGE-SPEC.md) and
+> [README template](docs/PROFILE-README-TEMPLATE.md) first and follow the
+> specification exactly; the example package is a structural fixture. Ask
+> about missing users, tasks, behavior, tools, prerequisites, boundaries, or
+> non-goals; do not invent them. This prompt explicitly requests profile
+> creation, but do not install into a live OMP profile or commit, push, or
+> publish unless explicitly requested. Validate as the skill directs and
+> report assumptions, changed files, and exact checks.
 
 ## Versioning and updates
 
-Every payload or metadata change requires a SemVer bump in the repository-root `config.yml` and a dated entry under that version in the single `CHANGELOG.md`, beside the manifest. Use the major/minor/patch rules in the specification; profile versions are independent of the installer version. `status --install-id <id>` reports whether the recorded source has moved on; `update --install-id <id>` reapplies an existing install from its recorded source and is a no-op when current. See the installer's [`update` guide](../docs/installer-guide.md).
+Version every package change — payload or metadata — with a SemVer bump in the repository-root `config.yml` and a dated entry under that version in the single `CHANGELOG.md` beside the manifest; the specification's [Versioning](docs/PROFILE-PACKAGE-SPEC.md#versioning) section defines the major/minor/patch rules and the package-version independence from installer releases. `status --install-id <id>` reports whether the recorded source has moved on; `update --install-id <id>` reapplies an existing install from its recorded source and is a no-op when current. See the installer's [`update` guide](../docs/installer-guide.md).
 
 ## Validate the package
 

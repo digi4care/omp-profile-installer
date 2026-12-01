@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "profile-config.schema.json",
+  "title": "OMP Profile Overlay (extensions aid)",
+  "description": "Narrow schema aid for a profile's agent/config.yml overlay. It validates ONLY the 'extensions' property; it is NOT a complete schema for OMP config.yml and makes no claim about other OMP settings, which remain governed by OMP itself.",
+  "type": "object",
+  "required": ["extensions"],
+  "properties": {
+    "extensions": {
+      "description": "List this profile's extension entrypoints. This profile-package convention requires the property in every agent/config.yml; use [] when none are shipped. Every intended profile-owned extension module in the agent/ payload MUST be listed. The installer only registers declared entries; OMP's ambient discovery may load other files, but packages must not rely on it. Prefer safe package-relative paths such as './extensions/hello-world.ts'. JSON Schema validates this document only: it cannot inspect sibling files or confirm that every shipped module is listed, so the profile-authoring workflow must cross-check the file tree against this list.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "additionalProperties": true
+}

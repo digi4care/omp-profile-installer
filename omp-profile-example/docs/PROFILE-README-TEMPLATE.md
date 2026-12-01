@@ -23,12 +23,15 @@ Every claim must be verifiable in the profile's own source
 `agent/config.yml`, `agent/agents/`,
 `agent/skills/`) — do not describe behavior the files do not
 implement. Delete sections that do not apply rather than leaving placeholders.
-The profile website still needs to be built. Once available, it will use the
-GitHub topic `omp-profile` to discover repositories. Adding this topic is
-optional: without it, the package remains valid but the website will not find
-or list that repository through its topic search. The additional topic
-`omp-profiles` may also be used. These are GitHub repository topics, not
-`config.yml` tags.
+Before publishing this profile repository, complete its GitHub metadata:
+set the repository Description to a concise, accurate summary consistent
+with `config.yml` `description`, and add the `omp-profile` topic so the
+planned profile website can discover it — plus `omp-profiles` where
+possible (both topics preferred). These are GitHub repository settings, not
+`config.yml` tags: they do not affect package validity, but without the
+topic the website cannot find or list the repository. If this metadata
+cannot be set (no access, repository missing, or no suitable tool), report
+the exact outstanding action to the user rather than omitting it silently.
 
 ---
 
@@ -131,7 +134,8 @@ misuse; an empty "Limits" section on a non-trivial profile is a smell.>
 | [`config.yml`](config.yml) | Package manifest: `name`, `version`, `description`, `installable: true` |
 | [`CHANGELOG.md`](CHANGELOG.md) | Package version history; one dated entry per `version` bump |
 | `agent/RULES.md` | Top-level orchestration policy |
-| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest); relative `extensions:` paths resolve against the package `agent/` directory |
+| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest); relative `extensions:` paths resolve against the package `agent/` directory; its first line carries the `# yaml-language-server: $schema=./profile-config.schema.json` modeline when the schema aid is shipped |
+| `agent/profile-config.schema.json` | Kit-owned JSON Schema editor aid for the `extensions:` field of `agent/config.yml` (which requires an `extensions:` array — write `extensions: []` when the profile ships none; a kit convention, not an OMP requirement); deliberately not a complete OMP config schema, and it cannot verify that extension files exist or are declared — that requires the payload cross-check and installer dry run |
 | `agent/agents/` | Agent definitions |
 | `agent/skills/` | Charter skills (if present) |
 

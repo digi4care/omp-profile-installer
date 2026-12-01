@@ -39,12 +39,33 @@ Keep the human-facing README at repository-root `README.md` and optional design 
 
 The repository-root README must explain the profile's purpose, intended users and tasks, installed behavior and additional instructions, prerequisites, limitations, and non-goals. State clearly which files or rules the profile adds and avoid claiming capabilities that are not included in its payload. It must also link to the [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer) repository so readers can find the `omp-profile` CLI and its installation instructions.
 
-The profile website still needs to be built. Once available, it will use the
-GitHub topic `omp-profile` to discover repositories. Adding this topic is
-optional: a package remains valid without it, but the website will not find
-or list that repository through its topic search. The additional topic
-`omp-profiles` may also be used to aid discovery. These are GitHub repository
-topics, not tags in `config.yml`.
+### GitHub repository metadata and discoverability
+
+The profile website still needs to be built. Once available, it will use
+the GitHub topic `omp-profile` to discover repositories. Before a
+standalone profile repository is considered ready for publication, set two
+pieces of GitHub repository metadata — these live on the repository itself,
+not in the package payload:
+
+- **Description:** a concise, accurate summary of the profile, consistent
+  with the `description` in the package `config.yml`.
+- **Topics:** add the `omp-profile` topic so the website's topic search can
+  find and list the repository. Also add `omp-profiles` where possible;
+  using both topics is the preferred outcome.
+
+Neither the Description nor the topics affect the package's structural
+validity: a package remains valid without them, but a repository missing
+them is not discoverable by the website and is not publication-ready. These
+are GitHub repository settings, not tags in `config.yml` — do not record
+them in the manifest.
+
+Whoever completes or publishes a profile repository — human or agent —
+sets this metadata when they have the access and tooling to do so. An agent
+must not claim the repository is complete while this metadata is unset: if
+the repository does not exist, the agent lacks access, or no suitable tool
+is available, it reports the exact outstanding metadata action (the
+Description and both topics) to the user instead of silently omitting it.
+Never edit metadata on an unrelated repository.
 
 ## Installed payload and file handling
 
@@ -84,7 +105,43 @@ not be a symlink. Any violation fails the install before anything is
 written. A valid relative entry resolves to the absolute path of the copied
 file under the selected target agent directory, so the installed config
 points at the file the install actually placed. Absolute entries are never
-rewritten. Resolution happens against the selected target profile only —
+rewritten.
+
+Every extension entrypoint a package intends to activate must be declared
+under `extensions:`. An undeclared extension file is still copied with the
+payload, but the package registers nothing for it: activation, update
+reconciliation, and `omp-profile remove` bookkeeping all cover only declared
+entries. A package must not rely on ambient discovery of extension files
+for activation or ownership; an entrypoint that should be active is
+declared, and an entrypoint that is declared resolves to a shipped file.
+
+This declaration contract has two directions, and the installer validates
+both — the second within a defined scope. Declared entries must name
+existing files. In the reverse direction, the installer preflights the
+payload's canonical extension directory, `agent/extensions/`, for the
+entrypoints OMP itself discovers and loads (OMP v19.4.0): top-level
+`*.ts`/`*.js` files, one-level subdirectory `index.ts`/`index.js` files,
+and subdirectory `package.json` `omp.extensions` (or legacy
+`pi.extensions`) entries. This preflight runs before any mutation on
+install, dry-run, and update; an entrypoint found there that no
+`extensions:` entry declares fails the command with a diagnostic naming
+the undeclared file, before anything is written.
+
+The preflight covers exactly the OMP-discoverable entrypoints and no
+more. Helper files are not treated as entrypoints: a `.ts` file nested
+below the discovery depth, or a subdirectory with neither a matching
+`index.ts`/`index.js` nor a manifest entry, is ordinary payload and is
+never flagged. Extension modules outside `agent/extensions/` — elsewhere
+in `agent/` or at absolute external paths — cannot be inferred
+automatically: the installer cannot know which of those files a package
+intends to activate, so nothing checks them against `extensions:`. For
+that scope the cross-check remains manual: authors must compare the
+payload's extension files against `extensions:` when assembling or
+reviewing a package, and reviewers should repeat the check rather than
+trust the config to be complete. A JSON/YAML schema validates one
+document, not sibling files, so the schema covers neither direction.
+
+Resolution happens against the selected target profile only —
 installing into one named profile never changes the global config or any
 other named profile's config. Registration is profile-scoped the same way:
 resolved entries are registered only in the selected profile's active
@@ -116,10 +173,40 @@ selected config mode:
   ownership is kept so a later run reconciles a recreated config.
 - **Dry runs** report the extension file to be copied, its resolved absolute
   path, and the named profile it would register in, without mutating the
-  active config. When candidate mode would edit a pre-existing active
+  active config. They run the same pre-mutation checks as a real install,
+  including the `agent/extensions/` entrypoint preflight, so an omitted
+  canonical entrypoint fails a dry run exactly as it fails an install.
+  When candidate mode would edit a pre-existing active
   config's `extensions:` list, the dry run also reports that active-config
   edit: the target profile, the entries it would add and withdraw as a
   minimal diff, and the backup taken before writing.
+
+#### Schema modeline for `agent/config.yml`
+
+When a package ships `agent/config.yml`, reference the kit-owned JSON
+Schema with a YAML Language Server modeline as the file's first line:
+
+```yaml
+# yaml-language-server: $schema=./profile-config.schema.json
+```
+
+Keep the schema file at `agent/profile-config.schema.json` inside the
+payload so the relative reference resolves both in the source repository
+and in the installed profile — only `agent/` is installed. Use the
+modeline, not a top-level `$schema` YAML key.
+
+The schema is a narrow editor aid for the `extensions:` field, not a
+complete OMP `config.yml` schema: OMP v19.4.0 defines no official schema
+for `config.yml` (its only JSON schema is MCP-specific), so the kit schema
+deliberately permits the other OMP settings it does not describe. It
+validates the config document alone — it cannot check that declared
+extension paths exist, nor that shipped extension files are declared; the
+cross-check above and the installer's pre-mutation validation cover those.
+
+As a kit authoring convention, the schema requires `extensions:` to be an
+array whenever `agent/config.yml` exists; write `extensions: []` when a
+profile ships no extensions. This convention is the kit's own, not an OMP
+requirement.
 
 Profile-specific design and decision documents belong in the profile repository's root `docs/`. They are tracked source documentation, not installer payload: only `agent/` is installed. Do not treat local-only archives as the profile documentation source.
 
