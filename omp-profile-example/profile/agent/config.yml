@@ -1,0 +1,7 @@
+# OMP config overlay installed into the selected target profile (distinct
+# from this package's root config.yml manifest). The relative extension
+# path below resolves against this package's agent/ directory; the
+# installer validates it and registers the absolute path of the copied
+# file under the selected target profile's agent directory.
+extensions:
+  - ./extensions/hello-world.ts

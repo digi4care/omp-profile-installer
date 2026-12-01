@@ -131,7 +131,7 @@ misuse; an empty "Limits" section on a non-trivial profile is a smell.>
 | [`config.yml`](config.yml) | Package manifest: `name`, `version`, `description`, `installable: true` |
 | [`CHANGELOG.md`](CHANGELOG.md) | Package version history; one dated entry per `version` bump |
 | `agent/RULES.md` | Top-level orchestration policy |
-| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest) |
+| `agent/config.yml` | Task and model-role overlay installed into the target profile (distinct from the root package manifest); relative `extensions:` paths resolve against the package `agent/` directory |
 | `agent/agents/` | Agent definitions |
 | `agent/skills/` | Charter skills (if present) |
 

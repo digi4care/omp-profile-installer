@@ -1831,7 +1831,7 @@ fn example_profile_package_lists_and_installs_from_nested_source() {
         "list should expose only the example package"
     );
     assert_eq!(packages[0]["name"], "omp-profile-example");
-    assert_eq!(packages[0]["version"], "1.0.0");
+    assert_eq!(packages[0]["version"], "1.1.0");
     assert_eq!(
         packages[0]["description"],
         "Minimal standalone OMP profile package used to demonstrate the installer."
@@ -4611,6 +4611,1967 @@ fn config_yaml_merge_precedence_is_selected_for_that_command() {
     assert_eq!(
         fs::read(agent_dir.join("config.yml.new")).expect("default update omitted candidate"),
         b"settings:\n  eager: next-profile\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_dry_run_reports_named_profile_and_resolved_path_without_writing() {
+    let temp = TestDir::new();
+    let target_profile = "extension-target";
+    let home = temp.0.join("home");
+    let default_agent_dir = home.join(".omp/agent");
+    let other_agent_dir = home.join(".omp/profiles/other/agent");
+    let target_agent_dir = home
+        .join(".omp/profiles")
+        .join(target_profile)
+        .join("agent");
+    fs::create_dir_all(&default_agent_dir).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent_dir).expect("failed to create other profile agent directory");
+    let global_config = default_agent_dir.join("config.yml");
+    let other_config = other_agent_dir.join("config.yml");
+    let global_original = b"global: keep\n";
+    let other_original = b"other-profile: keep\n";
+    fs::write(&global_config, global_original).expect("failed to seed global config");
+    fs::write(&other_config, other_original).expect("failed to seed other profile config");
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/test-hook.ts\n",
+        &[("extensions/test-hook.ts", b"export default true;\n")],
+    );
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let expected_hook = target_agent_dir.join("extensions/test-hook.ts");
+    let dry_run = run_cli_with_fake_omp(
+        &temp,
+        &default_agent_dir,
+        target_profile,
+        &target_agent_dir,
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            source_arg,
+            "--target-profile",
+            target_profile,
+            "--install-id",
+            "extension-target-install",
+            "--dry-run",
+        ],
+    );
+    assert_success(&dry_run);
+    let plan = output_text(&dry_run);
+    assert!(
+        plan.contains(target_profile) && plan.contains(&target_agent_dir.display().to_string()),
+        "dry-run omitted the selected named profile's target directory:\n{plan}"
+    );
+    assert!(
+        plan.contains("test-hook.ts") && plan.contains(&expected_hook.display().to_string()),
+        "dry-run omitted the copied hook or its resolved absolute target path:\n{plan}"
+    );
+    assert!(
+        !target_agent_dir.exists(),
+        "dry-run created the selected profile agent directory"
+    );
+    assert_eq!(
+        fs::read(&global_config).expect("global config disappeared"),
+        global_original,
+        "dry-run changed the global config"
+    );
+    assert_eq!(
+        fs::read(&other_config).expect("other profile config disappeared"),
+        other_original,
+        "dry-run changed another named profile config"
+    );
+    assert!(
+        !temp.state_home().exists(),
+        "dry-run created installer state"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_install_only_changes_selected_named_profile() {
+    let temp = TestDir::new();
+    let target_profile = "extension-target";
+    let home = temp.0.join("home");
+    let default_agent_dir = home.join(".omp/agent");
+    let other_agent_dir = home.join(".omp/profiles/other/agent");
+    let target_agent_dir = home
+        .join(".omp/profiles")
+        .join(target_profile)
+        .join("agent");
+    fs::create_dir_all(&default_agent_dir).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent_dir).expect("failed to create other profile agent directory");
+    let global_config = default_agent_dir.join("config.yml");
+    let other_config = other_agent_dir.join("config.yml");
+    let global_original = b"global: keep\n";
+    let other_original = b"other-profile: keep\n";
+    fs::write(&global_config, global_original).expect("failed to seed global config");
+    fs::write(&other_config, other_original).expect("failed to seed other profile config");
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/test-hook.ts\n  - /opt/omp/absolute-hook.ts\n",
+        &[("extensions/test-hook.ts", b"export default true;\n")],
+    );
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let install_id = "extension-target-install";
+    let expected_hook = target_agent_dir.join("extensions/test-hook.ts");
+    let installed = run_cli_with_fake_omp(
+        &temp,
+        &default_agent_dir,
+        target_profile,
+        &target_agent_dir,
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            source_arg,
+            "--target-profile",
+            target_profile,
+            "--install-id",
+            install_id,
+        ],
+    );
+    assert_success(&installed);
+    let target_config = fs::read_to_string(target_agent_dir.join("config.yml"))
+        .expect("selected profile config is missing");
+    assert!(
+        target_config.contains(&expected_hook.display().to_string()),
+        "selected profile config retained a package-relative hook path:\n{target_config}"
+    );
+    assert!(
+        target_config.contains("/opt/omp/absolute-hook.ts"),
+        "install changed the package's absolute hook path:\n{target_config}"
+    );
+    assert_eq!(
+        fs::read(&expected_hook).expect("selected profile hook was not copied"),
+        b"export default true;\n"
+    );
+    assert_eq!(
+        fs::read(&global_config).expect("global config disappeared"),
+        global_original,
+        "install changed the global config instead of the selected profile"
+    );
+    assert_eq!(
+        fs::read(&other_config).expect("other profile config disappeared"),
+        other_original,
+        "install changed another named profile config"
+    );
+
+    let registry: serde_json::Value = serde_json::from_slice(
+        &fs::read(temp.state_home().join("omp-profile/registry.json"))
+            .expect("install registry is missing"),
+    )
+    .expect("install registry is not valid JSON");
+    assert_eq!(
+        registry["aliases"][install_id]["target_profile"], target_profile,
+        "install registered the package against a profile other than the selected target"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_leave_global_and_other_named_profiles_untouched() {
+    let temp = TestDir::new();
+    let target_profile = "extension-target";
+    let home = temp.0.join("home");
+    let global_agent = home.join(".omp/agent");
+    let other_agent = home.join(".omp/profiles/other/agent");
+    let target_agent = home
+        .join(".omp/profiles")
+        .join(target_profile)
+        .join("agent");
+    fs::create_dir_all(&global_agent).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent).expect("failed to create other profile agent directory");
+    let global_config = global_agent.join("config.yml");
+    let other_config = other_agent.join("config.yml");
+    let global_original = b"global: preserve\n";
+    let other_original = b"other-profile: preserve\n";
+    fs::write(&global_config, global_original).expect("failed to seed global config");
+    fs::write(&other_config, other_original).expect("failed to seed other profile config");
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/test-hook.ts\n",
+        &[("extensions/test-hook.ts", b"hook\n")],
+    );
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let installed = run_cli_with_fake_omp(
+        &temp,
+        &global_agent,
+        target_profile,
+        &target_agent,
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            source_arg,
+            "--target-profile",
+            target_profile,
+            "--install-id",
+            "extension-isolation",
+        ],
+    );
+    assert_success(&installed);
+    assert!(
+        target_agent.join("config.yml").is_file(),
+        "install did not write the selected profile config"
+    );
+    assert_eq!(
+        fs::read(&global_config).expect("global config disappeared"),
+        global_original,
+        "install changed the global config"
+    );
+    assert_eq!(
+        fs::read(&other_config).expect("other profile config disappeared"),
+        other_original,
+        "install changed another named profile config"
+    );
+}
+
+#[test]
+fn package_extensions_merge_and_repeated_updates_are_idempotent() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let config = agent_dir.join("config.yml");
+    fs::write(
+        &config,
+        "extensions:\n  - /opt/omp/user-hook.ts\n  - /opt/omp/second-user-hook.ts\nlocal: preserve\n",
+    )
+    .expect("failed to seed existing profile config");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/test-hook.ts\n  - /opt/omp/package-absolute-hook.ts\n",
+        &[("extensions/test-hook.ts", b"export default true;\n")],
+    );
+    let expected_hook = agent_dir.join("extensions/test-hook.ts");
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "extension-merge", "--config-merge"],
+    );
+    assert_success(&installed);
+    for _ in 0..2 {
+        let updated = run_cli_without_agent_dir(
+            &temp,
+            &[
+                "update",
+                "--install-id",
+                "extension-merge",
+                "--config-merge",
+            ],
+        );
+        assert_success(&updated);
+    }
+
+    let merged = fs::read_to_string(&config).expect("merged profile config is missing");
+    let resolved_hook = expected_hook.display().to_string();
+    assert_eq!(
+        merged.matches(&resolved_hook).count(),
+        1,
+        "merge or update duplicated the package hook path:\n{merged}"
+    );
+    for preserved in [
+        "/opt/omp/user-hook.ts",
+        "/opt/omp/second-user-hook.ts",
+        "/opt/omp/package-absolute-hook.ts",
+        "local: preserve",
+    ] {
+        assert!(
+            merged.contains(preserved),
+            "merge or update dropped existing entry {preserved:?}:\n{merged}"
+        );
+    }
+    assert!(
+        !merged.contains("./extensions/test-hook.ts"),
+        "merged config retained the package-relative hook path:\n{merged}"
+    );
+}
+
+#[test]
+fn package_extensions_preserve_candidate_and_update_contract() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create candidate agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let active_original = b"local: keep\n";
+    fs::write(&active_config, active_original).expect("failed to seed active config");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/first-hook.ts\n",
+        &[("extensions/first-hook.ts", b"first hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let candidate = agent_dir.join("config.yml.new");
+    let first_hook = agent_dir.join("extensions/first-hook.ts");
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "extension-candidate"],
+    );
+    assert_success(&installed);
+    let initial_active =
+        fs::read_to_string(&active_config).expect("active config disappeared after install");
+    assert!(
+        initial_active.contains("local: keep"),
+        "install dropped the user's unrelated active config value:\n{initial_active}"
+    );
+    assert!(
+        initial_active.contains(&first_hook.display().to_string()),
+        "install did not register the resolved first hook in active config:\n{initial_active}"
+    );
+    assert!(
+        !initial_active.contains("./extensions/first-hook.ts"),
+        "active config retained a package-relative hook path:\n{initial_active}"
+    );
+    let initial_candidate =
+        fs::read_to_string(&candidate).expect("candidate install omitted config.yml.new");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "extensions:\n  - ./extensions/updated-hook.ts\n",
+    )
+    .expect("failed to update package config");
+    fs::write(
+        source_agent.join("extensions/updated-hook.ts"),
+        b"updated hook\n",
+    )
+    .expect("failed to add updated package hook");
+    let updated =
+        run_cli_without_agent_dir(&temp, &["update", "--install-id", "extension-candidate"]);
+    assert_success(&updated);
+    let updated_hook = agent_dir.join("extensions/updated-hook.ts");
+    let updated_candidate = fs::read_to_string(&candidate).expect("update removed config.yml.new");
+
+    assert!(
+        initial_candidate.contains(&first_hook.display().to_string()),
+        "initial candidate retained a package-relative hook path:\n{initial_candidate}"
+    );
+    assert!(
+        updated_candidate.contains(&updated_hook.display().to_string()),
+        "update did not refresh the candidate with the resolved hook path:\n{updated_candidate}"
+    );
+    let updated_active =
+        fs::read_to_string(&active_config).expect("active config disappeared after update");
+    assert!(
+        updated_active.contains("local: keep"),
+        "update dropped the user's unrelated active config value:\n{updated_active}"
+    );
+    assert!(
+        !updated_active.contains(&first_hook.display().to_string()),
+        "update retained the old package-owned hook:\n{updated_active}"
+    );
+    assert!(
+        updated_active.contains(&updated_hook.display().to_string()),
+        "update did not register the resolved updated hook in active config:\n{updated_active}"
+    );
+    assert!(
+        !updated_active.contains("./extensions/updated-hook.ts"),
+        "updated active config retained a package-relative hook path:\n{updated_active}"
+    );
+}
+
+fn assert_package_extension_path_rejected(
+    extension_path: &str,
+    setup: impl FnOnce(&TestDir, &Path),
+) {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("destination-agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create destination agent directory");
+    fs::write(agent_dir.join("config.yml"), b"local: unchanged\n")
+        .expect("failed to seed destination config");
+    fs::write(agent_dir.join("local.txt"), b"keep me\n").expect("failed to seed destination file");
+    let source = local_profile_source(&temp, &format!("extensions:\n  - {extension_path}\n"), &[]);
+    let package_agent = source.join("profiles").join(PROFILE).join("agent");
+    setup(&temp, &package_agent);
+    let target_before = file_snapshot(&agent_dir);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", "invalid-extension", "--config-merge"],
+    );
+    assert!(
+        !installed.status.success(),
+        "installer accepted invalid package extension path {extension_path:?}:\n{}",
+        output_text(&installed)
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "invalid package extension path changed destination files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "invalid package extension path changed installer state"
+    );
+    assert!(
+        !manifest_path(&temp, &agent_dir).exists(),
+        "invalid package extension path wrote an ownership manifest"
+    );
+    assert!(
+        !temp.state_home().join("omp-profile/registry.json").exists(),
+        "invalid package extension path registered an install"
+    );
+}
+
+#[test]
+fn package_extensions_reject_traversal_before_mutation() {
+    assert_package_extension_path_rejected("../outside-hook.ts", |_, package_agent| {
+        fs::write(
+            package_agent
+                .parent()
+                .expect("package agent has no profile parent")
+                .join("outside-hook.ts"),
+            b"outside package agent\n",
+        )
+        .expect("failed to create traversal target");
+    });
+}
+
+#[test]
+fn package_extensions_reject_missing_paths_before_mutation() {
+    assert_package_extension_path_rejected("./extensions/missing-hook.ts", |_, _| {});
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_reject_symlink_paths_before_mutation() {
+    assert_package_extension_path_rejected("./extensions/linked-hook.ts", |temp, package_agent| {
+        let external_hook = temp.0.join("external-hook.ts");
+        fs::write(&external_hook, b"outside package agent\n")
+            .expect("failed to create external hook");
+        let extension_dir = package_agent.join("extensions");
+        fs::create_dir_all(&extension_dir).expect("failed to create package extensions directory");
+        symlink(&external_hook, extension_dir.join("linked-hook.ts"))
+            .expect("failed to create package extension symlink");
+    });
+}
+
+#[cfg(unix)]
+fn install_package_into_named_profile(
+    temp: &TestDir,
+    default_agent_dir: &Path,
+    profile_name: &str,
+    profile_agent_dir: &Path,
+    source: &Path,
+    install_id: &str,
+    dry_run: bool,
+) -> Output {
+    let source = source.to_str().expect("local source path is not UTF-8");
+    let mut args = vec![
+        "install",
+        "--profile",
+        PROFILE,
+        "--source",
+        source,
+        "--target-profile",
+        profile_name,
+        "--install-id",
+        install_id,
+    ];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    run_cli_with_fake_omp(
+        temp,
+        default_agent_dir,
+        profile_name,
+        profile_agent_dir,
+        &args,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_install_appends_only_owned_hook_and_keeps_candidate_keys() {
+    let temp = TestDir::new();
+    let profile_name = "extension-edited-target";
+    let default_agent = temp.0.join("home/.omp/agent");
+    let other_agent = temp.0.join("home/.omp/profiles/other/agent");
+    let target_agent = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(profile_name)
+        .join("agent");
+    fs::create_dir_all(&default_agent).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent).expect("failed to create other profile agent directory");
+    fs::create_dir_all(&target_agent).expect("failed to create selected profile directory");
+    let global_config = default_agent.join("config.yml");
+    let other_config = other_agent.join("config.yml");
+    let active_config = target_agent.join("config.yml");
+    let global_original = b"global_setting: preserve\n";
+    let other_original = b"other_profile_setting: preserve\n";
+    let active_original = b"# user comment\nuser_setting: keep\nextensions:\n  - /user/first-hook.ts\n  - /user/second-hook.ts\n";
+    fs::write(&global_config, global_original).expect("failed to seed global config");
+    fs::write(&other_config, other_original).expect("failed to seed other profile config");
+    fs::write(&active_config, active_original).expect("failed to seed selected profile config");
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/package-hook.ts\npackage_setting: candidate-only\n",
+        &[("extensions/package-hook.ts", b"package hook\n")],
+    );
+    let expected_hook = target_agent.join("extensions/package-hook.ts");
+    let installed = install_package_into_named_profile(
+        &temp,
+        &default_agent,
+        profile_name,
+        &target_agent,
+        &source,
+        "edited-extension-profile",
+        false,
+    );
+    assert_success(&installed);
+
+    let active = fs::read_to_string(&active_config).expect("active config is missing");
+    for preserved in [
+        "# user comment",
+        "user_setting: keep",
+        "/user/first-hook.ts",
+        "/user/second-hook.ts",
+    ] {
+        assert!(
+            active.contains(preserved),
+            "install dropped existing active config value {preserved:?}:\n{active}"
+        );
+    }
+    let resolved = expected_hook.display().to_string();
+    assert_eq!(
+        active.matches(&resolved).count(),
+        1,
+        "install did not append exactly one resolved package hook:\n{active}"
+    );
+    assert!(
+        !active.contains("./extensions/package-hook.ts"),
+        "active config retained a package-relative hook path:\n{active}"
+    );
+    assert!(
+        !active.contains("package_setting:"),
+        "install copied an unrelated package key into the user-edited active config:\n{active}"
+    );
+
+    let candidate = fs::read_to_string(target_agent.join("config.yml.new"))
+        .expect("install did not publish the package config candidate");
+    assert!(
+        candidate.contains("package_setting: candidate-only"),
+        "candidate omitted the package's unrelated config key:\n{candidate}"
+    );
+    assert!(
+        candidate.contains(&resolved),
+        "candidate did not use the resolved package hook path:\n{candidate}"
+    );
+    assert_eq!(fs::read(&global_config).unwrap(), global_original);
+    assert_eq!(fs::read(&other_config).unwrap(), other_original);
+
+    let backed_up_configs = files_under(&temp.state_home())
+        .into_iter()
+        .filter(|path| {
+            path.to_string_lossy().contains("backups")
+                && path.file_name().is_some_and(|name| name == "config.yml")
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        backed_up_configs
+            .iter()
+            .any(|path| fs::read(path).is_ok_and(|bytes| bytes == active_original)),
+        "install did not retain the pre-edit active config in its backup"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_cleans_owned_package_hook_from_edited_named_profile_config() {
+    let temp = TestDir::new();
+    let profile_name = "extension-remove-target";
+    let install_id = "edited-extension-remove";
+    let default_agent = temp.0.join("home/.omp/agent");
+    let other_agent = temp.0.join("home/.omp/profiles/other/agent");
+    let target_agent = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(profile_name)
+        .join("agent");
+    fs::create_dir_all(&default_agent).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent).expect("failed to create other profile agent directory");
+    fs::create_dir_all(&target_agent).expect("failed to create selected profile directory");
+    let global_config = default_agent.join("config.yml");
+    let other_config = other_agent.join("config.yml");
+    let active_config = target_agent.join("config.yml");
+    fs::write(&global_config, b"global_setting: keep\n").expect("failed to seed global config");
+    fs::write(&other_config, b"other_profile_setting: keep\n")
+        .expect("failed to seed other profile config");
+    fs::write(
+        &active_config,
+        b"# user config\nuser_setting: keep\nextensions:\n  - /user/first-hook.ts\n  - /user/second-hook.ts\n",
+    )
+    .expect("failed to seed selected profile config");
+    let global_before = file_snapshot(&default_agent);
+    let other_before = file_snapshot(&other_agent);
+
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/remove-hook.ts\n",
+        &[("extensions/remove-hook.ts", b"package hook\n")],
+    );
+    let package_hook = target_agent.join("extensions/remove-hook.ts");
+    let installed = install_package_into_named_profile(
+        &temp,
+        &default_agent,
+        profile_name,
+        &target_agent,
+        &source,
+        install_id,
+        false,
+    );
+    assert_success(&installed);
+    let after_install =
+        fs::read_to_string(&active_config).expect("active config disappeared after install");
+    assert!(
+        after_install.contains(&package_hook.display().to_string()),
+        "install did not register the package hook in active config:\n{after_install}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    assert!(
+        !after_remove.contains(&package_hook.display().to_string()),
+        "remove retained the package-owned hook registration:\n{after_remove}"
+    );
+    for preserved in [
+        "# user config",
+        "user_setting: keep",
+        "/user/first-hook.ts",
+        "/user/second-hook.ts",
+    ] {
+        assert!(
+            after_remove.contains(preserved),
+            "remove dropped user-owned config value {preserved:?}:\n{after_remove}"
+        );
+    }
+    assert_eq!(
+        file_snapshot(&default_agent),
+        global_before,
+        "install or remove changed global profile data"
+    );
+    assert_eq!(
+        file_snapshot(&other_agent),
+        other_before,
+        "install or remove changed another named profile's data"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_update_replaces_only_the_owned_hook() {
+    let temp = TestDir::new();
+    let profile_name = "extension-update-target";
+    let default_agent = temp.0.join("home/.omp/agent");
+    let target_agent = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(profile_name)
+        .join("agent");
+    fs::create_dir_all(&default_agent).expect("failed to create global agent directory");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/old-hook.ts\n",
+        &[("extensions/old-hook.ts", b"old hook\n")],
+    );
+    let old_hook = target_agent.join("extensions/old-hook.ts");
+    let first_install = install_package_into_named_profile(
+        &temp,
+        &default_agent,
+        profile_name,
+        &target_agent,
+        &source,
+        "edited-extension-update",
+        false,
+    );
+    assert_success(&first_install);
+
+    let active_config = target_agent.join("config.yml");
+    let user_edit = format!(
+        "# local edits\nuser_setting: keep\nextensions:\n  - {}\n  - /user/first-hook.ts\n  - /user/second-hook.ts\n",
+        old_hook.display()
+    );
+    fs::write(&active_config, user_edit).expect("failed to add user extension entries");
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    fs::write(
+        source_agent.join("config.yml"),
+        "extensions:\n  - ./extensions/new-hook.ts\npackage_setting: updated-candidate\n",
+    )
+    .expect("failed to update package config");
+    fs::write(source_agent.join("extensions/new-hook.ts"), b"new hook\n")
+        .expect("failed to add updated package hook");
+
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", "edited-extension-update"],
+    );
+    assert_success(&updated);
+    let active = fs::read_to_string(&active_config).expect("active config is missing");
+    let new_hook = target_agent.join("extensions/new-hook.ts");
+    let resolved_new_hook = new_hook.display().to_string();
+    assert!(
+        !active.contains(&old_hook.display().to_string()),
+        "update retained the old metadata-owned package hook:\n{active}"
+    );
+    assert_eq!(
+        active.matches(&resolved_new_hook).count(),
+        1,
+        "update did not register exactly one new resolved package hook:\n{active}"
+    );
+    for preserved in [
+        "# local edits",
+        "user_setting: keep",
+        "/user/first-hook.ts",
+        "/user/second-hook.ts",
+    ] {
+        assert!(
+            active.contains(preserved),
+            "update dropped user-owned config value {preserved:?}:\n{active}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn assert_named_extension_install_refused(
+    target_config: &[u8],
+    package_config: &str,
+    install_id: &str,
+) {
+    let temp = TestDir::new();
+    let profile_name = "extension-invalid-target";
+    let default_agent = temp.0.join("home/.omp/agent");
+    let target_agent = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(profile_name)
+        .join("agent");
+    fs::create_dir_all(&default_agent).expect("failed to create global agent directory");
+    fs::create_dir_all(&target_agent).expect("failed to create selected profile directory");
+    let active_config = target_agent.join("config.yml");
+    fs::write(&active_config, target_config).expect("failed to seed selected profile config");
+    let source = local_profile_source(
+        &temp,
+        package_config,
+        &[("extensions/valid-hook.ts", b"hook\n")],
+    );
+    let target_before = file_snapshot(&target_agent);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let installed = install_package_into_named_profile(
+        &temp,
+        &default_agent,
+        profile_name,
+        &target_agent,
+        &source,
+        install_id,
+        false,
+    );
+    assert!(
+        !installed.status.success(),
+        "installer accepted malformed config or invalid extension shape:\n{}",
+        output_text(&installed)
+    );
+    assert_eq!(
+        fs::read(&active_config).expect("active config disappeared"),
+        target_config,
+        "refused install changed the active config bytes"
+    );
+    assert_eq!(
+        file_snapshot(&target_agent),
+        target_before,
+        "refused install changed selected profile files"
+    );
+    assert_eq!(
+        file_snapshot(&temp.state_home()),
+        state_before,
+        "refused install changed installer state"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_rejects_malformed_target_yaml_without_mutation() {
+    assert_named_extension_install_refused(
+        b"extensions:\n  - /user/hook.ts\nsettings: [unterminated\n",
+        "extensions:\n  - ./extensions/valid-hook.ts\n",
+        "malformed-target-config",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_rejects_invalid_package_extension_shapes_without_mutation() {
+    for (index, package_config) in [
+        "extensions: /not-a-sequence.ts\n",
+        "extensions:\n  - 42\n",
+        "extensions:\n  nested: true\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_named_extension_install_refused(
+            b"user_setting: unchanged\nextensions:\n  - /user/hook.ts\n",
+            package_config,
+            &format!("invalid-package-extension-shape-{index}"),
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_rejects_mixed_type_active_extensions_without_mutation() {
+    assert_named_extension_install_refused(
+        b"user_setting: unchanged\nextensions:\n  - /user/hook.ts\n  - 42\n",
+        "extensions:\n  - ./extensions/valid-hook.ts\n",
+        "invalid-active-extension-shape",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edited_config_extension_dry_run_reports_minimal_backup_plan_without_writes() {
+    let temp = TestDir::new();
+    let profile_name = "extension-dry-run-target";
+    let default_agent = temp.0.join("home/.omp/agent");
+    let other_agent = temp.0.join("home/.omp/profiles/other/agent");
+    let target_agent = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(profile_name)
+        .join("agent");
+    fs::create_dir_all(&default_agent).expect("failed to create global agent directory");
+    fs::create_dir_all(&other_agent).expect("failed to create other profile agent directory");
+    fs::create_dir_all(&target_agent).expect("failed to create selected profile directory");
+    let global_config = default_agent.join("config.yml");
+    let other_config = other_agent.join("config.yml");
+    let active_config = target_agent.join("config.yml");
+    let global_original = b"global_setting: unchanged\n";
+    let other_original = b"other_profile_setting: unchanged\n";
+    let active_original = b"user_setting: keep\nextensions:\n  - /user/existing-hook.ts\n";
+    fs::write(&global_config, global_original).expect("failed to seed global config");
+    fs::write(&other_config, other_original).expect("failed to seed other profile config");
+    fs::write(&active_config, active_original).expect("failed to seed selected profile config");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/dry-hook.ts\npackage_only: do-not-activate\n",
+        &[("extensions/dry-hook.ts", b"dry-run hook\n")],
+    );
+    let expected_hook = target_agent.join("extensions/dry-hook.ts");
+    let target_before = file_snapshot(&target_agent);
+    let state_before = file_snapshot(&temp.state_home());
+
+    let planned = install_package_into_named_profile(
+        &temp,
+        &default_agent,
+        profile_name,
+        &target_agent,
+        &source,
+        "edited-extension-dry-run",
+        true,
+    );
+    assert_success(&planned);
+    let plan = output_text(&planned);
+    let target_agent_display = target_agent.display().to_string();
+    let active_config_display = active_config.display().to_string();
+    let expected_hook_display = expected_hook.display().to_string();
+    for expected in [
+        profile_name,
+        target_agent_display.as_str(),
+        active_config_display.as_str(),
+        expected_hook_display.as_str(),
+        "user_setting: keep",
+        "/user/existing-hook.ts",
+    ] {
+        assert!(
+            plan.contains(expected),
+            "dry-run omitted {expected:?} from the selected profile change plan:\n{plan}"
+        );
+    }
+    let active_update = format!(
+        "would update: {active_config_display} (target profile '{profile_name}'; backup before writing)"
+    );
+    assert!(
+        plan.contains(&active_update),
+        "dry-run did not identify the active config extension edit:\n{plan}"
+    );
+    assert!(
+        plan.contains(&format!("+   - {expected_hook_display}")),
+        "dry-run omitted the extension addition from the active-config diff:\n{plan}"
+    );
+    assert!(
+        !plan.contains("package_only:"),
+        "dry-run included an unrelated package setting instead of the minimal config change:\n{plan}"
+    );
+    assert!(
+        plan.to_lowercase().contains("backup"),
+        "dry-run did not describe the active config backup action:\n{plan}"
+    );
+    assert_eq!(file_snapshot(&target_agent), target_before);
+    assert_eq!(file_snapshot(&temp.state_home()), state_before);
+    assert_eq!(fs::read(&global_config).unwrap(), global_original);
+    assert_eq!(fs::read(&other_config).unwrap(), other_original);
+    assert!(
+        !target_agent.join("config.yml.new").exists(),
+        "dry-run published a config candidate"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_ownership_candidate_to_merge_update_and_remove_preserves_user_entries() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(
+        &active_config,
+        "# user config\nuser_setting: keep\nextensions:\n  - /user/user-hook.ts\n",
+    )
+    .expect("failed to seed active config");
+    let install_id = "candidate-merge-extension-ownership";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/old-hook.ts\n",
+        &[("extensions/old-hook.ts", b"old package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let old_hook = agent_dir.join("extensions/old-hook.ts");
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        fs::read_to_string(&active_config)
+            .expect("active config disappeared after candidate install")
+            .contains(&old_hook.display().to_string()),
+        "candidate install did not register its package hook"
+    );
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "extensions:\n  - ./extensions/new-hook.ts\n",
+    )
+    .expect("failed to update package config");
+    fs::remove_file(source_agent.join("extensions/old-hook.ts"))
+        .expect("failed to drop old package hook");
+    fs::write(
+        source_agent.join("extensions/new-hook.ts"),
+        b"new package hook\n",
+    )
+    .expect("failed to add new package hook");
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&updated);
+
+    let after_update =
+        fs::read_to_string(&active_config).expect("active config disappeared after merge update");
+    let new_hook = agent_dir.join("extensions/new-hook.ts");
+    assert!(
+        !after_update.contains(&old_hook.display().to_string()),
+        "merge update left a dangling registration for the package's dropped hook:\n{after_update}"
+    );
+    assert!(
+        after_update.contains(&new_hook.display().to_string()),
+        "merge update omitted the new package hook:\n{after_update}"
+    );
+    for preserved in ["# user config", "user_setting: keep", "/user/user-hook.ts"] {
+        assert!(
+            after_update.contains(preserved),
+            "merge update dropped user-owned config value {preserved:?}:\n{after_update}"
+        );
+    }
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    for package_hook in [&old_hook, &new_hook] {
+        assert!(
+            !after_remove.contains(&package_hook.display().to_string()),
+            "remove retained a package-owned hook registration:\n{after_remove}"
+        );
+    }
+    for preserved in ["# user config", "user_setting: keep", "/user/user-hook.ts"] {
+        assert!(
+            after_remove.contains(preserved),
+            "remove dropped user-owned config value {preserved:?}:\n{after_remove}"
+        );
+    }
+    assert!(
+        !new_hook.exists(),
+        "remove retained the package-owned hook file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_ownership_remove_preserves_duplicate_user_registration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(
+        &active_config,
+        "user_setting: keep\nextensions:\n  - /user/independent-hook.ts\n",
+    )
+    .expect("failed to seed active config");
+    let install_id = "duplicate-extension-ownership";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/shared-hook.ts\n",
+        &[("extensions/shared-hook.ts", b"shared package hook\n")],
+    );
+    let package_hook = agent_dir.join("extensions/shared-hook.ts");
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let active = fs::read_to_string(&active_config).expect("active config is missing");
+    fs::write(
+        &active_config,
+        format!("{active}  - {}\n", package_hook.display()),
+    )
+    .expect("failed to add a user-owned duplicate registration");
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    assert_eq!(
+        after_remove
+            .matches(&package_hook.display().to_string())
+            .count(),
+        1,
+        "remove did not preserve the duplicate registration added by the user:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("/user/independent-hook.ts"),
+        "remove dropped an unrelated user-owned extension:\n{after_remove}"
+    );
+    assert!(
+        !package_hook.exists(),
+        "remove retained the package-owned hook file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_ownership_malformed_manifest_fails_closed_for_update_and_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let install_id = "malformed-extension-ownership";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/owned-hook.ts\n",
+        &[("extensions/owned-hook.ts", b"owned package hook\n")],
+    );
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("ownership manifest is missing"))
+            .expect("ownership manifest is invalid JSON");
+    let owned_hook = manifest["config_extensions"][0]
+        .as_str()
+        .expect("install did not record its extension ownership")
+        .to_string();
+    manifest["config_extensions"] = serde_json::json!([owned_hook, 42]);
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize malformed manifest"),
+    )
+    .expect("failed to corrupt extension ownership metadata");
+    fs::write(
+        source
+            .join("profiles")
+            .join(PROFILE)
+            .join("agent/config.yml"),
+        "setting: updated\nextensions:\n  - ./extensions/owned-hook.ts\n",
+    )
+    .expect("failed to make the package config updateable");
+    let target_before = file_snapshot(&agent_dir);
+    let manifest_before = fs::read(&manifest_file).expect("ownership manifest disappeared");
+
+    let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", install_id]);
+    assert!(
+        !updated.status.success(),
+        "update accepted malformed config_extensions metadata:\n{}",
+        output_text(&updated)
+    );
+    assert!(
+        output_text(&updated).contains("config_extensions"),
+        "update refusal did not identify malformed extension ownership:\n{}",
+        output_text(&updated)
+    );
+    assert_eq!(file_snapshot(&agent_dir), target_before);
+    assert_eq!(
+        fs::read(&manifest_file).expect("update removed the ownership manifest"),
+        manifest_before
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert!(
+        !removed.status.success(),
+        "remove silently accepted and discarded malformed config_extensions metadata:\n{}",
+        output_text(&removed)
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        target_before,
+        "refused remove changed target files"
+    );
+    assert_eq!(
+        fs::read(&manifest_file).expect("refused remove removed the ownership manifest"),
+        manifest_before,
+        "refused remove changed ownership records"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_ownership_candidate_replace_remove_does_not_restore_dangling_path() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(
+        &active_config,
+        "# user config\nuser_setting: keep\nextensions:\n  - /user/user-hook.ts\n",
+    )
+    .expect("failed to seed active config");
+    let install_id = "candidate-replace-extension-ownership";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/replaced-hook.ts\n",
+        &[("extensions/replaced-hook.ts", b"replaced package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let package_hook = agent_dir.join("extensions/replaced-hook.ts");
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        fs::read_to_string(&active_config)
+            .expect("active config disappeared after candidate install")
+            .contains(&package_hook.display().to_string()),
+        "candidate install did not register its package hook"
+    );
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement: package-value\n",
+    )
+    .expect("failed to update package config");
+    fs::remove_file(source_agent.join("extensions/replaced-hook.ts"))
+        .expect("failed to drop package hook");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let replacement =
+        fs::read_to_string(&active_config).expect("replace update removed the active config");
+    assert!(
+        replacement.contains("replacement: package-value"),
+        "replace update did not install the new package config:\n{replacement}"
+    );
+    assert!(
+        !replacement.contains(&package_hook.display().to_string()),
+        "replace update retained the old candidate-owned registration:\n{replacement}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    assert!(
+        !after_remove.contains(&package_hook.display().to_string()),
+        "remove restored a dangling registration from the candidate-era config:\n{after_remove}"
+    );
+    for preserved in ["# user config", "user_setting: keep", "/user/user-hook.ts"] {
+        assert!(
+            after_remove.contains(preserved),
+            "remove failed to preserve pre-existing config value {preserved:?}:\n{after_remove}"
+        );
+    }
+    assert!(
+        !package_hook.exists(),
+        "remove retained the package-owned hook file"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_legacy_replace_backup_survives_candidate_update() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "legacy-replace-backup-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/legacy-hook.ts\n",
+        &[("extensions/legacy-hook.ts", b"legacy package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/legacy-hook.ts")
+        .display()
+        .to_string();
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let candidate_active =
+        fs::read_to_string(&active_config).expect("candidate install removed active config");
+    assert_eq!(
+        candidate_active.matches(&hook_path).count(),
+        1,
+        "candidate install did not add exactly one package extension occurrence:\n{candidate_active}"
+    );
+    // This identical entry belongs to the user and must survive the later
+    // replacement restore, while the candidate-added occurrence is scrubbed.
+    fs::write(
+        &active_config,
+        format!(
+            "user_setting: {{}}\nuser_other_setting: keep\n{candidate_active}  - {hook_path}\n"
+        ),
+    )
+    .expect("failed to add a user-owned duplicate registration");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: package\n",
+    )
+    .expect("failed to drop the package extension from replacement config");
+    fs::remove_file(source_agent.join("extensions/legacy-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let replacement =
+        fs::read_to_string(&active_config).expect("replace update removed the active config");
+    assert!(
+        !replacement.contains(&hook_path),
+        "replace update retained the dropped package extension:\n{replacement}"
+    );
+
+    // Recreate the parent-commit manifest: backup_text and the combined
+    // ownership record exist, but config_replace.backup_extensions does not.
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("manifest is missing"))
+            .expect("manifest is invalid JSON");
+    manifest["config_replace"]
+        .as_object_mut()
+        .expect("replace update did not record its backup")
+        .remove("backup_extensions");
+    manifest["config_extensions"] = serde_json::json!([hook_path]);
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize legacy manifest"),
+    )
+    .expect("failed to write legacy manifest");
+
+    // The replacement is temporarily edited, so its legacy backup ownership
+    // cannot yet be derived by the candidate update.
+    let edited_replacement = format!("{replacement}user_edit: temporary\n");
+    fs::write(&active_config, &edited_replacement)
+        .expect("failed to temporarily edit the active replacement");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: updated\n",
+    )
+    .expect("failed to update replacement config");
+    let updated = run_cli_without_agent_dir(&temp, &["update", "--install-id", install_id]);
+    assert_success(&updated);
+    let after_update =
+        fs::read_to_string(&active_config).expect("candidate update removed active config");
+    assert!(
+        after_update.contains("replacement_setting: package"),
+        "candidate update changed the active replacement:\n{after_update}"
+    );
+    assert_eq!(
+        after_update, edited_replacement,
+        "candidate update overwrote the temporarily edited replacement"
+    );
+    let candidate = fs::read_to_string(agent_dir.join("config.yml.new"))
+        .expect("candidate update did not publish the updated config");
+    assert!(
+        candidate.contains("replacement_setting: updated"),
+        "candidate does not contain the updated package config:\n{candidate}"
+    );
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("update removed manifest"))
+            .expect("updated manifest is invalid JSON");
+    assert!(
+        migrated
+            .get("config_extensions")
+            .is_none_or(|owned| owned == &serde_json::json!([])),
+        "candidate update should leave active-only extension ownership empty: {}",
+        migrated
+            .get("config_extensions")
+            .unwrap_or(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        migrated["config_replace"]["backup_extensions_pending"],
+        serde_json::json!([hook_path]),
+        "candidate update should retain legacy ownership as pending while replacement restoration is ineligible"
+    );
+    assert!(
+        migrated["config_replace"]
+            .get("backup_extensions")
+            .is_none(),
+        "candidate update derived backup ownership before replacement restoration was eligible"
+    );
+
+    let backup = migrated["config_replace"]["backup_text"]
+        .as_str()
+        .expect("candidate update dropped the replacement backup");
+    assert!(
+        backup.contains("user_setting: {}"),
+        "fixture's user-added empty-map setting was not retained in the replacement backup:\n{backup}"
+    );
+
+    assert_eq!(
+        backup.matches(&hook_path).count(),
+        2,
+        "legacy backup no longer contains both the package and user occurrences:\n{backup}"
+    );
+
+    // Restore the exact replacement bytes so removal can derive the legacy
+    // backup ownership from the recorded replacement hash.
+    fs::write(&active_config, replacement.as_bytes())
+        .expect("failed to restore the exact replacement config");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove did not restore the prior config");
+    assert_eq!(
+        after_remove.matches(&hook_path).count(),
+        1,
+        "remove must scrub the candidate-owned backup occurrence while preserving the identical user registration:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("user_setting: {}"),
+        "remove dropped the user's empty-map setting:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("user_other_setting: keep"),
+        "remove dropped an unrelated user setting:\n{after_remove}"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_legacy_duplicate_declaration_preserves_user_registration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let user_hook = temp.0.join("user-owned-absolute-hook.ts");
+    fs::write(&user_hook, b"user-owned hook\n").expect("failed to create user-owned hook");
+    let hook_path = user_hook.display().to_string();
+    fs::write(
+        &active_config,
+        format!("user_setting: keep\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to seed the existing user registration");
+    let source = local_profile_source(
+        &temp,
+        &format!("extensions:\n  - {hook_path}\n  - {hook_path}\n"),
+        &[],
+    );
+    let install_id = "legacy-deduplicated-extension";
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&installed);
+    let active = fs::read_to_string(&active_config).expect("merge install removed active config");
+    assert_eq!(
+        active.matches(&hook_path).count(),
+        1,
+        "merge install changed the pre-existing single user registration:\n{active}"
+    );
+
+    // Older merge manifests stored the full package list in `installed`,
+    // even though registration had deduplicated against the user's entry.
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("manifest is missing"))
+            .expect("manifest is invalid JSON");
+    manifest["config"] = serde_json::json!({
+        "file_existed": true,
+        "prior": {
+            "[\"extensions\"]": { "value": [hook_path.clone()] }
+        },
+        "installed": {
+            "[\"extensions\"]": { "value": [hook_path.clone(), hook_path.clone()] }
+        }
+    });
+    manifest
+        .as_object_mut()
+        .expect("manifest is not an object")
+        .remove("config_extensions");
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize legacy manifest"),
+    )
+    .expect("failed to write legacy manifest");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned config");
+    assert_eq!(
+        after_remove.matches(&hook_path).count(),
+        1,
+        "remove withdrew a registration that the deduplicating merge install never added:\n{after_remove}"
+    );
+    assert!(user_hook.is_file(), "remove deleted the user-owned hook");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_created_config_preserves_user_comment_on_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-comment-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/comment-hook.ts\n",
+        &[("extensions/comment-hook.ts", b"comment package hook\n")],
+    );
+    let hook_path = agent_dir
+        .join("extensions/comment-hook.ts")
+        .display()
+        .to_string();
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        active_config.is_file(),
+        "install did not create its extension-only active config"
+    );
+    fs::write(
+        &active_config,
+        format!("# user comment\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to add a user comment to the created config");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        active_config.is_file(),
+        "remove deleted the installer-created config and its user comment"
+    );
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-commented config");
+    assert!(
+        after_remove.contains("# user comment"),
+        "remove dropped the user's comment:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(&hook_path),
+        "remove retained the package-owned extension registration:\n{after_remove}"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_created_config_preserves_empty_mapping_on_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-empty-mapping-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/only-hook.ts\n",
+        &[("extensions/only-hook.ts", b"package hook\n")],
+    );
+    let hook_path = agent_dir
+        .join("extensions/only-hook.ts")
+        .display()
+        .to_string();
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let candidate_config =
+        fs::read_to_string(&active_config).expect("candidate install removed active config");
+    assert_eq!(
+        candidate_config.matches(&hook_path).count(),
+        1,
+        "candidate config should contain only one owned extension registration:\n{candidate_config}"
+    );
+    assert!(
+        !candidate_config.contains("user_setting"),
+        "candidate config unexpectedly contains the user-owned setting:\n{candidate_config}"
+    );
+
+    fs::write(
+        &active_config,
+        format!("user_setting: {{}}\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to add the sole user-owned empty mapping");
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        active_config.is_file(),
+        "remove deleted the active config containing a user-owned empty mapping"
+    );
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user-owned active config");
+    assert!(
+        after_remove.contains("user_setting: {}"),
+        "remove dropped the user's empty mapping:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(&hook_path),
+        "remove retained the package-owned extension registration:\n{after_remove}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_extension_regression_replace_backup_restoring_absence_deletes_config() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "created-config-replace-backup-extension";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/only-hook.ts\n",
+        &[("extensions/only-hook.ts", b"only package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/only-hook.ts")
+        .display()
+        .to_string();
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    assert!(
+        active_config.is_file(),
+        "install did not create its extension-only active config"
+    );
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: package\n",
+    )
+    .expect("failed to drop the package extension from replacement config");
+    fs::remove_file(source_agent.join("extensions/only-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let replacement =
+        fs::read_to_string(&active_config).expect("replace update removed the active config");
+    assert!(
+        !replacement.contains(&hook_path),
+        "replace update retained the dropped package extension:\n{replacement}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        !active_config.exists(),
+        "remove restored an empty config instead of restoring the original absence"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_legacy_migration_preserves_preexisting_registration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "legacy-extension-migration";
+    let hook = agent_dir.join("extensions/legacy-hook.ts");
+    let hook_path = hook.display().to_string();
+    fs::write(
+        &active_config,
+        format!("user_setting: keep\nextensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to seed prior user extension registration");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/legacy-hook.ts\n",
+        &[("extensions/legacy-hook.ts", b"legacy package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    let manifest_file = manifest_path(&temp, &agent_dir);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).expect("manifest is missing"))
+            .expect("manifest is invalid JSON");
+    manifest["version"] = serde_json::json!(1);
+    manifest["config"] = serde_json::json!({
+        "file_existed": true,
+        "prior": { "[\"extensions\"]": { "value": [hook_path] } },
+        "installed": { "[\"extensions\"]": { "value": [hook_path] } }
+    });
+    manifest
+        .as_object_mut()
+        .expect("manifest is not an object")
+        .remove("config_extensions");
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).expect("failed to serialize legacy manifest"),
+    )
+    .expect("failed to write legacy manifest");
+
+    fs::write(
+        source_agent.join("config.yml"),
+        "package_setting: updated\n",
+    )
+    .expect("failed to drop the package-declared extension");
+    fs::remove_file(source_agent.join("extensions/legacy-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&updated);
+
+    let after_update =
+        fs::read_to_string(&active_config).expect("update removed the active config");
+    assert_eq!(
+        after_update.matches(&hook_path).count(),
+        1,
+        "legacy migration withdrew a registration that was already present before install:\n{after_update}"
+    );
+    assert!(
+        after_update.contains("user_setting: keep"),
+        "legacy migration dropped unrelated user config:\n{after_update}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_replace_remove_restores_preexisting_absolute_registration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let user_hook = temp.0.join("user-owned-absolute-hook.ts");
+    fs::write(&user_hook, b"user-owned hook\n").expect("failed to create user-owned hook");
+    let hook_path = user_hook.display().to_string();
+    let original_config = format!("user_setting: keep\nextensions:\n  - {hook_path}\n");
+    fs::write(&active_config, &original_config).expect("failed to seed prior user config");
+    let source = local_profile_source(&temp, &format!("extensions:\n  - {hook_path}\n"), &[]);
+    let install_id = "replace-absolute-extension";
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&installed);
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+
+    assert_eq!(
+        fs::read_to_string(&active_config).expect("remove deleted the prior config"),
+        original_config,
+        "replace/remove deleted the user's pre-existing absolute extension registration"
+    );
+    assert!(
+        user_hook.is_file(),
+        "remove deleted the user-owned absolute hook"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_replace_remove_removes_only_candidate_inserted_occurrence() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "user_setting: keep\n").expect("failed to seed prior config");
+    let install_id = "replace-candidate-extension-occurrence";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/candidate-hook.ts\n",
+        &[("extensions/candidate-hook.ts", b"candidate package hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/candidate-hook.ts")
+        .display()
+        .to_string();
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let candidate_active =
+        fs::read_to_string(&active_config).expect("candidate install removed active config");
+    assert_eq!(
+        candidate_active.matches(&hook_path).count(),
+        1,
+        "candidate install did not add exactly one package extension occurrence:\n{candidate_active}"
+    );
+
+    fs::write(
+        &active_config,
+        format!("{candidate_active}  - {hook_path}\n"),
+    )
+    .expect("failed to add a user-owned duplicate registration");
+    fs::write(
+        source_agent.join("config.yml"),
+        "replacement_setting: package\n",
+    )
+    .expect("failed to drop the package extension");
+    fs::remove_file(source_agent.join("extensions/candidate-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let replaced = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-replace"],
+    );
+    assert_success(&replaced);
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the restored user config");
+    assert_eq!(
+        after_remove.matches(&hook_path).count(),
+        1,
+        "remove did not withdraw only the candidate-era occurrence while preserving the user's duplicate:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("user_setting: keep"),
+        "remove dropped unrelated user config:\n{after_remove}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_sibling_alias_cannot_replace_owned_extension_config() {
+    let temp = TestDir::new();
+    let shared_profile = "shared-extension-target";
+    let default_agent_dir = temp.0.join("home/.omp/agent");
+    let shared_agent_dir = temp
+        .0
+        .join("home/.omp/profiles")
+        .join(shared_profile)
+        .join("agent");
+    fs::create_dir_all(&default_agent_dir).expect("failed to create default agent directory");
+    let owner_source = local_named_profile_source(
+        &temp,
+        "extension-owner-source",
+        "extension-owner",
+        "extensions:\n  - ./extensions/owned-hook.ts\n",
+        &[("extensions/owned-hook.ts", b"owned extension hook\n")],
+    );
+    let owner_source_arg = owner_source
+        .to_str()
+        .expect("owner source path is not UTF-8");
+    let owner_install = run_cli_with_fake_omp(
+        &temp,
+        &default_agent_dir,
+        shared_profile,
+        &shared_agent_dir,
+        &[
+            "install",
+            "--profile",
+            "extension-owner",
+            "--source",
+            owner_source_arg,
+            "--target-profile",
+            shared_profile,
+            "--install-id",
+            "extension-owner-alias",
+        ],
+    );
+    assert_success(&owner_install);
+
+    let active_config = shared_agent_dir.join("config.yml");
+    let hook_path = shared_agent_dir
+        .join("extensions/owned-hook.ts")
+        .display()
+        .to_string();
+    let owner_config =
+        fs::read_to_string(&active_config).expect("owner install omitted active config");
+    assert_eq!(
+        owner_config.matches(&hook_path).count(),
+        1,
+        "owner alias did not register its package extension:\n{owner_config}"
+    );
+
+    let replacement_source = local_named_profile_source(
+        &temp,
+        "replacement-source",
+        "replacement",
+        "replacement_setting: package\n",
+        &[("replacement.txt", b"replacement profile payload\n")],
+    );
+    let replacement_source_arg = replacement_source
+        .to_str()
+        .expect("replacement source path is not UTF-8");
+    let replacement_install = run_cli_with_fake_omp(
+        &temp,
+        &default_agent_dir,
+        shared_profile,
+        &shared_agent_dir,
+        &[
+            "install",
+            "--profile",
+            "replacement",
+            "--source",
+            replacement_source_arg,
+            "--target-profile",
+            shared_profile,
+            "--install-id",
+            "replacement-alias",
+            "--config-replace",
+        ],
+    );
+
+    assert!(
+        !replacement_install.status.success(),
+        "sibling alias replaced shared active config despite another alias owning an extension:\n{}",
+        output_text(&replacement_install)
+    );
+    let after_refusal =
+        fs::read_to_string(&active_config).expect("refused replacement removed active config");
+    assert_eq!(
+        after_refusal.matches(&hook_path).count(),
+        1,
+        "sibling alias replacement removed the other alias's owned extension:\n{after_refusal}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_reregistration_owns_single_occurrence() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "user_setting: keep\n").expect("failed to seed user config");
+    let install_id = "extension-reregistration";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/reregister-hook.ts\n",
+        &[("extensions/reregister-hook.ts", b"re-registered hook\n")],
+    );
+    let source_agent = source.join("profiles").join(PROFILE).join("agent");
+    let hook_path = agent_dir
+        .join("extensions/reregister-hook.ts")
+        .display()
+        .to_string();
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+
+    fs::write(&active_config, "user_setting: keep\n")
+        .expect("failed to remove the active package registration");
+    let reregistered = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&reregistered);
+    let after_update =
+        fs::read_to_string(&active_config).expect("update removed the active config");
+    assert_eq!(
+        after_update.matches(&hook_path).count(),
+        1,
+        "update did not re-register exactly one package extension:\n{after_update}"
+    );
+
+    fs::write(&active_config, format!("{after_update}  - {hook_path}\n"))
+        .expect("failed to add a user-owned duplicate after re-registration");
+    fs::write(
+        source_agent.join("config.yml"),
+        "package_setting: dropped extension\n",
+    )
+    .expect("failed to drop the package extension");
+    fs::remove_file(source_agent.join("extensions/reregister-hook.ts"))
+        .expect("failed to remove dropped package extension");
+    let dropped = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&dropped);
+
+    let after_drop = fs::read_to_string(&active_config).expect("drop update removed active config");
+    assert_eq!(
+        after_drop.matches(&hook_path).count(),
+        1,
+        "package drop removed the user's duplicate or left an extra ownership occurrence:\n{after_drop}"
+    );
+    assert!(
+        after_drop.contains("user_setting: keep"),
+        "package drop removed unrelated user config:\n{after_drop}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_extensions_second_pass_remove_deletes_empty_created_config() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let install_id = "empty-created-extension-config";
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/only-hook.ts\n",
+        &[("extensions/only-hook.ts", b"only package hook\n")],
+    );
+
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let installed_config =
+        fs::read_to_string(&active_config).expect("install did not create active config");
+    assert!(
+        installed_config.contains(
+            &agent_dir
+                .join("extensions/only-hook.ts")
+                .display()
+                .to_string()
+        ),
+        "install did not register the package extension in created config:\n{installed_config}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    assert!(
+        !active_config.exists(),
+        "remove retained an installer-created config after withdrawing its only content"
     );
 }
 

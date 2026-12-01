@@ -106,9 +106,19 @@ There is no unsigned fallback.
 ### 🧩 Config modes that preserve yours
 Candidate mode (default) creates an absent active config from the profile package.
 With a pre-existing or user-edited active config it publishes `config.yml.new`
-without rewriting the active file; an installer-created, unedited config
+without rewriting the active file (package-relative extension registration
+excepted — see below); an installer-created, unedited config
 refreshes in place on update, and a config the user deleted stays absent. `--config-merge` (target-profile or profile precedence) and
 `--config-replace` (backup + restore on remove) are explicit.
+Relative `extensions:` paths in the package's `agent/config.yml`
+are validated and resolved to absolute paths under the selected
+target profile before anything is written. Registering those
+resolved package-owned entries is the single exception to the
+`config.yml.new` protection: on a pre-existing or user-edited
+selected named profile, only those entries are added to the
+active config — after a timestamped backup, via an atomic write —
+while every other config and extension value is preserved and the
+registration is tracked for update cleanup.
 
 </td>
 <td width="33%" valign="top">
@@ -581,6 +591,17 @@ plus an `agent/` overlay; catalog packages live at `profiles/<slug>/`. The
 package manifest `config.yml` is distinct from the overlay's
 `agent/config.yml`, which the selected config mode handles separately. Candidate may publish raw bytes as `config.yml.new`; replacement
 installs raw bytes as the active config; merge performs structural merging.
+`extensions:` entries in `agent/config.yml` may be relative to the package
+`agent/` directory; the installer validates each relative entry (inside
+`agent/`, a regular file, no symlink) before any mutation and resolves it to
+the absolute path of the copied file under the selected target agent
+directory, changing only the selected named profile's config — absolute
+entries are kept unchanged, and merge deduplicates already-registered
+resolved paths. Registering the resolved entries in a pre-existing or
+user-edited active config is the single exception to candidate-mode
+`config.yml.new` protection; every other package setting keeps that
+protection. See the [installer guide](docs/installer-guide.md#package-relative-extension-paths)
+for the full contract.
 `agent/skills/*` can be routed to a separate root with `--skills-dir`. The
 installer rejects symlinks and unsafe relative paths inside the overlay.
 Catalog source trees need no hand-maintained index file.

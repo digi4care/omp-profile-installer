@@ -2,7 +2,9 @@
 
 ## What it does
 
-This is a minimal, general-purpose OMP instruction overlay that demonstrates an installable profile package. The installer copies `agent/RULES.md`; it does not add a domain-specific persona, skills, tools, or an agent configuration file.
+This is a minimal, general-purpose OMP instruction overlay that demonstrates an installable profile package. The installer copies `agent/RULES.md` and installs the package's `agent/config.yml`, which registers the bundled Hello World extension (`agent/extensions/hello-world.ts`) through a package-relative extension path. It does not add a domain-specific persona, skills, or tools.
+
+The extension path in `agent/config.yml` is relative to the package's `agent/` directory (`./extensions/hello-world.ts`). The installer validates it before any mutation and resolves it to the absolute path of the copied file under the selected target profile's agent directory, so the installed config works regardless of where the profile is installed. Only the selected named profile's config is changed; the global config and other named profiles are never touched. If you install over a pre-existing or user-edited active config, the default candidate mode still registers the resolved extension entry directly in your active config — the one deliberate exception to leaving a user-owned config untouched — so the extension is active immediately, with no merge step required. Any non-extension keys in a package config are published as `config.yml.new` beside the active config for manual reconciliation; this package ships none, so there is nothing further to merge. A later update withdraws the entry if a new package version stops declaring it, and removing the install withdraws it as well; extension entries you added yourself are left alone.
 
 ## Installer
 
@@ -12,8 +14,10 @@ The rules tell an agent to follow repository instructions, stay within the user'
 
 ## Package contents
 
-- `config.yml` identifies the package as `omp-profile-example` version `1.0.0`.
+- `config.yml` identifies the package as `omp-profile-example` version `1.1.0`.
 - `agent/RULES.md` contains the example behavior installed into the target profile.
+- `agent/config.yml` is the OMP config overlay installed into the target profile; its `extensions:` entry `./extensions/hello-world.ts` is relative to the package `agent/` directory and resolves to the absolute path of the installed file.
+- `agent/extensions/hello-world.ts` is the bundled Hello World extension that the config entry registers.
 - `CHANGELOG.md` sits beside `config.yml` in this directory and holds the package history; it is already part of the complete package, so no separate changelog copy or assembly step is required.
 
 ## Preview installation (validation only)

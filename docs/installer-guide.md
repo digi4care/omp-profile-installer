@@ -226,6 +226,36 @@ These checks run before any mutation, so a refused install leaves the target
 untouched. To resolve one, remove the owning install first
 (`remove --install-id <name>`) or adjust the package.
 
+## Package-relative extension paths
+
+A package's `agent/config.yml` may list `extensions:` entries relative to the
+package's `agent/` directory, so a package can ship its own extensions in the
+payload without hardcoding install locations. Before anything is mutated, the
+installer validates every relative entry: it must stay inside `agent/` (no
+`..` traversal), name an existing regular file, and not be a symlink; any
+violation fails the install. Valid relative entries resolve to the absolute
+path of the copied file under the selected target agent directory, and only
+the selected named profile's config is changed — never the global config or
+another named profile. Absolute entries are kept unchanged.
+
+The selected config mode applies as usual for everything else. Under
+`--config-merge` the merge is idempotent: existing entries are preserved and
+already-registered resolved paths are not duplicated.
+
+Registering the package's resolved extension entries is the single exception
+to candidate-mode `config.yml.new` protection. Under the default candidate
+mode, a pre-existing or user-edited selected named profile's active config
+still receives the rest of the package config as `config.yml.new`, but the
+package-owned resolved extension entries are added directly to the active
+config: only those entries are inserted, every other config and extension
+value is preserved, and the change is written atomically after a timestamped
+backup. The installer records explicit ownership of the entries it added, so
+a later `update` can refresh them and `remove` can clean them up. A malformed
+active config or an invalid `extensions:` shape fails closed — the config is
+not mutated at all. A `--dry-run` reports the target config, each resolved
+absolute path, the minimal diff that would be applied, and the backup action,
+without writing anything.
+
 ## Host diagnostics and shell completion
 
 `omp-profile doctor` checks the local CLI/OMP environment, registered
