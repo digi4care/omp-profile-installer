@@ -195,18 +195,40 @@ fn collect_files(
 /// only regular files, and its `VERSION` file must hold a parseable
 /// semantic version.
 fn read_payload(snapshot: &Path) -> Result<Payload, CliError> {
-    let dir = snapshot.join(SKILL_DIR);
-    let metadata = std::fs::symlink_metadata(&dir).map_err(|err| {
-        CliError::Profile(format!(
-            "the pinned snapshot of '{SKILL_SOURCE}' has no readable \
-             '{SKILL_DIR}' directory: {err}"
-        ))
-    })?;
-    if !metadata.is_dir() {
-        return Err(CliError::Profile(format!(
-            "the pinned snapshot of '{SKILL_SOURCE}' has a '{SKILL_DIR}' entry \
-             that is not a real directory"
-        )));
+    // Validate every component of SKILL_DIR beneath the snapshot as a
+    // real, non-symlink directory before reading anything below it. A
+    // git checkout materializes committed symlinks, and path resolution
+    // silently follows symlinks in intermediate components, so checking
+    // only the final entry would let a symlinked parent redirect the
+    // payload read outside the pinned snapshot.
+    let mut dir = snapshot.to_path_buf();
+    let mut rel = String::new();
+    for component in SKILL_DIR.split('/') {
+        dir.push(component);
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(component);
+        let metadata = std::fs::symlink_metadata(&dir).map_err(|err| {
+            CliError::Profile(format!(
+                "the pinned snapshot of '{SKILL_SOURCE}' has no readable \
+                 '{SKILL_DIR}' directory: {err}"
+            ))
+        })?;
+        let kind = metadata.file_type();
+        if kind.is_symlink() {
+            return Err(CliError::Profile(format!(
+                "the pinned snapshot of '{SKILL_SOURCE}' has a '{rel}' entry \
+                 that is a symlink; refusing to read the payload through a \
+                 link that could escape the pinned snapshot"
+            )));
+        }
+        if !kind.is_dir() {
+            return Err(CliError::Profile(format!(
+                "the pinned snapshot of '{SKILL_SOURCE}' has a '{SKILL_DIR}' entry \
+                 that is not a real directory"
+            )));
+        }
     }
     let mut files = Vec::new();
     collect_files(&dir, "", &mut files)?;
@@ -561,6 +583,47 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
         // and every new payload path against untracked content; any
         // deviation refuses the whole update with the target untouched.
         let mut refusals = Vec::new();
+        // Structural preflight first: a file↔directory transition between
+        // the installed tree and the new payload can never be applied
+        // without destroying content mid-update, so it refuses here —
+        // before any write or removal, on dry runs exactly as on real
+        // runs. `target_files` is the complete installed tree (managed,
+        // untracked, and the manifest), so every ancestor and descendant
+        // collision is caught, including a payload path that would
+        // descend through the manifest file itself.
+        for (rel, _) in &files {
+            let mut prefix = String::new();
+            for component in rel.split('/') {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(component);
+                if prefix == *rel {
+                    break;
+                }
+                if target_files.contains_key(&prefix) {
+                    refusals.push(format!(
+                        "{SKILL_DIR}/{rel} in the new payload would turn the \
+                         installed file {SKILL_DIR}/{prefix} into a directory; \
+                         refusing to change a file into a directory during an \
+                         update"
+                    ));
+                }
+            }
+            let dir_prefix = format!("{rel}/");
+            for existing in target_files.range(dir_prefix.clone()..) {
+                if !existing.0.starts_with(&dir_prefix) {
+                    break;
+                }
+                refusals.push(format!(
+                    "{SKILL_DIR}/{rel} in the new payload would replace the \
+                     installed directory {SKILL_DIR}/{rel} (containing \
+                     {SKILL_DIR}/{}) with a file; refusing to change a \
+                     directory into a file during an update",
+                    existing.0
+                ));
+            }
+        }
         for (rel, expected) in &installed.files {
             match target_files.get(rel) {
                 Some(bytes) if sha256_hex(bytes) == *expected => {}

@@ -45,7 +45,7 @@ Pass `--install-id` explicitly to choose a different name.
 | `list` | Shows every installable profile package in the explicitly selected source, with `--json` for machine output. Changes nothing. |
 | `install` | Plans, then applies a profile package into a target in one transaction and registers the install under its install ID; with `--target-profile P --alias C`, also delegates alias-wrapper creation to `omp --profile P --alias C` after the install lands. |
 | `status --install-id <name>` | Read-only: what the registry records, manifest health, and whether the source has moved on. |
-| `update --install-id <name>` | Re-applies an *existing* install's recorded install against the current source pin; a no-op when already current. Never creates an install. |
+| `update --install-id <name>` | Re-applies an *existing* install's recorded install against the current source pin: refreshes verified manifest-managed files, preserves local edits and deletions, removes obsolete managed files, and refuses downgrades; a no-op when already current. Never creates an install. |
 | `remove --install-id <name>` | Restores prior config values and deletes what the package added under that install ID. Files you edited since install are preserved and reported. |
 
 Every command except `completions` accepts `--json` (exactly one JSON
@@ -164,7 +164,13 @@ The install is fail-closed against whatever already occupies the target: a
 symlink at the skill path, or an existing file whose bytes differ from the
 repository payload, stops the install before anything is written — existing
 project or global content is never overwritten. Re-running the install over
-a byte-identical payload is a no-op. There is no registry entry, ownership
+a byte-identical payload is a verified no-op. When the repository payload
+has moved on, a re-run updates in place — but only when every managed file
+still matches the manifest's recorded hash: the update replaces managed
+files, removes obsolete managed files only after verifying they are
+unchanged, and preserves unrelated files. Local drift, a missing managed
+file, a symlink, an invalid manifest, or a downgrade refuses the update
+with the whole target tree untouched. There is no registry entry, ownership
 manifest, or lifecycle command for this mode: to remove the skill, delete
 its directory.
 
@@ -261,11 +267,26 @@ run the external `teddy` executable.
 ## File ownership collisions
 
 Independent of the preflight above, the install transaction itself refuses
-to overwrite anything it does not own: existing files that differ from the
-package's bytes, and config keys already owned by another install ID.
-These checks run before any mutation, so a refused install leaves the target
-untouched. To resolve one, remove the owning install first
+to touch anything it does not own, and these checks run before any
+mutation, so a refused install leaves the target untouched. A fresh
+install refuses every pre-existing file it has no ownership record for —
+even one whose bytes exactly match the package's — plus any config key
+already owned by another install ID. The single exception is a
+pre-existing file reached through a supported main→profile link whose
+live bytes match the package source: it is adopted as pre-existing rather
+than refused. To resolve a collision, remove the owning install first
 (`remove --install-id <name>`) or adjust the package.
+
+An `update` is not a fresh install: it reconciles only the files its
+ownership manifest records. A managed file whose live bytes still match
+the recorded digest is replaced with the new package bytes. A managed
+file you edited since install is preserved — the edit is never
+overwritten — and a file you deleted stays deleted. Managed files the new
+package version no longer ships are deleted when still unmodified, and
+preserved on disk (released from ownership) when edited. Symlink or link
+drift on a managed path fails closed before any mutation, and `update`
+refuses to move an install to an older package version (see
+[Source, ref, and version selection](#source-ref-and-version-selection)).
 
 ## Package-relative extension paths
 

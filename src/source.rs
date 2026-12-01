@@ -208,47 +208,82 @@ fn validate_ref(reference: &str) -> Result<(), CliError> {
 /// All arguments are passed as an argv array — no shell is involved — and
 /// `GIT_TERMINAL_PROMPT=0` stops git from blocking on a credential prompt.
 ///
-/// Every command runs from the system temp directory, never the invoking
-/// project's cwd: git discovers the nearest `.git` from its working
-/// directory, and the caller's checkout may carry metadata git rejects
-/// (e.g. a worktree `.git` file pointer that is intentionally not a valid
-/// repository), which would abort even remote-only commands like
-/// `ls-remote` before they ever reach the network. None of the commands
-/// issued here needs the caller's repository — remote lookups are
-/// cwd-independent and every repo-local command is scoped with
-/// `git -C <dest>` — so a neutral cwd keeps the target project's Git
-/// metadata entirely out of the picture.
+/// Every command runs from a private, empty directory created for this
+/// invocation — never the invoking project's cwd and never the shared
+/// system temp directory itself. Git discovers the nearest `.git` by
+/// walking up from its working directory, and any ancestor — the caller's
+/// checkout (which may carry metadata git rejects, e.g. a worktree `.git`
+/// file pointer that is intentionally not a valid repository) or a shared
+/// temp directory an unrelated process populated — would otherwise leak
+/// into these commands and can abort even remote-only ones like
+/// `ls-remote` before they reach the network. `GIT_CEILING_DIRECTORIES`
+/// confines discovery to that private directory and to each `-C <dir>`
+/// target: git never `chdir`s up into a ceiling directory, so listing
+/// each confined directory's parent stops the upward walk right after
+/// the directory itself was checked (the starting working directory is
+/// always checked, even when listed). None of the commands issued here
+/// needs any repository beyond its explicit `-C <dest>` checkout —
+/// remote lookups are cwd-independent — so discovery is not merely
+/// neutralized but confined.
 fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
-    let mut command = Command::new("git");
-    command
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .current_dir(std::env::temp_dir());
-    let output = command.output().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            CliError::Usage(format!(
-                "git is required to fetch '{label}' but was not found in \
-                 PATH; install Git (https://git-scm.com) and retry"
-            ))
-        } else {
-            io_err(Path::new("git"), err)
+    let cwd = std::env::temp_dir().join(staging_name("omp-git-cwd"));
+    std::fs::create_dir(&cwd).map_err(|err| io_err(&cwd, err))?;
+    let result = (|| {
+        let mut ceilings: Vec<PathBuf> = Vec::new();
+        if let Some(parent) = cwd.parent() {
+            ceilings.push(parent.to_path_buf());
         }
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        let detail = if stderr.is_empty() {
-            format!("git exited with {}", output.status)
-        } else {
-            stderr.to_string()
-        };
-        return Err(CliError::Profile(format!(
-            "failed to fetch '{label}' via git: {detail}; check that the \
-             repository exists, the ref is valid, and network access to \
-             github.com is available"
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            if *arg == "-C" {
+                if let Some(target) = rest.next() {
+                    if let Some(parent) = Path::new(target).parent() {
+                        ceilings.push(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+        let ceilings = std::env::join_paths(&ceilings).map_err(|err| {
+            CliError::Profile(format!(
+                "failed to prepare the git environment for '{label}': {err}"
+            ))
+        })?;
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CEILING_DIRECTORIES", ceilings)
+            .current_dir(&cwd);
+        let output = command.output().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                CliError::Usage(format!(
+                    "git is required to fetch '{label}' but was not found in \
+                     PATH; install Git (https://git-scm.com) and retry"
+                ))
+            } else {
+                io_err(Path::new("git"), err)
+            }
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            let detail = if stderr.is_empty() {
+                format!("git exited with {}", output.status)
+            } else {
+                stderr.to_string()
+            };
+            return Err(CliError::Profile(format!(
+                "failed to fetch '{label}' via git: {detail}; check that the \
+                 repository exists, the ref is valid, and network access to \
+                 github.com is available"
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    })();
+    // The private directory is empty by construction, so removal is a
+    // best-effort `rmdir` that never masks the command's own result.
+    let _ = std::fs::remove_dir(&cwd);
+    result
 }
 
 fn github_url(owner: &str, repo: &str) -> String {

@@ -13,8 +13,22 @@ All notable changes to this project are documented here.
   required — into `.agents/skills/` at the current Git repository root or
   under `$HOME/.agents/skills/`. The install fails
   closed on symlinks and conflicting existing files, never overwrites
-  existing content, treats a byte-identical payload as a no-op, and honors
-  `--dry-run` and `--json`.
+  existing content, treats a byte-identical payload as a verified no-op,
+  updates a managed install in place only when every managed file still
+  matches the recorded manifest (removing obsolete managed files only after
+  verifying they are unchanged and preserving unrelated files), refuses
+  local drift, symlinks, and downgrades with the target tree untouched, and
+  honors `--dry-run` and `--json`.
+
+### Fixed
+
+- Clarify in the installer guide how fresh-install collision protection
+  differs from managed updates: a fresh install refuses any pre-existing
+  file it does not own — even a byte-identical one — before any mutation,
+  while `update` reconciles only manifest-managed files, replacing files
+  still matching the recorded digest, preserving local edits and deletions,
+  deleting obsolete managed files only when unmodified, and refusing
+  downgrades.
 
 ## [0.5.2] - 2026-12-01
 

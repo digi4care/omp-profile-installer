@@ -652,3 +652,257 @@ fn symlinked_skill_target_is_refused_without_writing_through_link() {
         "symlink refusal changed filesystem data"
     );
 }
+fn publish_remote_skill_payload(temp: &TestDir, payload: &BTreeMap<PathBuf, Vec<u8>>) {
+    let source = temp.0.join("remote-source");
+    let skill = source.join(".agents/skills/omp-profiles-skill");
+    fs::remove_dir_all(&skill).expect("failed to remove prior remote skill payload");
+    for (relative, bytes) in payload {
+        let path = skill.join(relative);
+        fs::create_dir_all(path.parent().expect("skill payload file has no parent"))
+            .expect("failed to create updated remote skill directory");
+        fs::write(path, bytes).expect("failed to write updated remote skill payload");
+    }
+    run_git(&source, &["add", "-A", ".agents/skills/omp-profiles-skill"]);
+    run_git(
+        &source,
+        &["commit", "-m", "publish transitioned skill payload"],
+    );
+    run_git(&source, &["push", "origin", "main"]);
+}
+
+fn prepare_managed_file_to_directory_transition() -> (TestDir, PathBuf) {
+    let initial_payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Managed transition fixture\n".to_vec(),
+        ),
+        (
+            PathBuf::from("settings"),
+            b"managed file before transition\n".to_vec(),
+        ),
+    ]);
+    let temp = TestDir::with_payload(initial_payload.clone());
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    run_git(&project, &["init"]);
+
+    let initial_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        initial_output.status.success(),
+        "initial transition fixture install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&initial_output.stdout),
+        String::from_utf8_lossy(&initial_output.stderr)
+    );
+    assert_installed_payload_matches(
+        &project.join(".agents/skills/omp-profiles-skill"),
+        &initial_payload,
+        "1.0.0",
+    );
+
+    let updated_payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.1.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Managed transition fixture, updated\n".to_vec(),
+        ),
+        (
+            PathBuf::from("settings/nested.yaml"),
+            b"managed nested file after transition\n".to_vec(),
+        ),
+    ]);
+    publish_remote_skill_payload(&temp, &updated_payload);
+    (temp, project)
+}
+fn prepare_managed_directory_to_file_transition() -> (TestDir, PathBuf) {
+    let initial_payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Managed transition fixture\n".to_vec(),
+        ),
+        (
+            PathBuf::from("settings/nested.yaml"),
+            b"managed nested file before transition\n".to_vec(),
+        ),
+    ]);
+    let temp = TestDir::with_payload(initial_payload.clone());
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    run_git(&project, &["init"]);
+
+    let initial_output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        initial_output.status.success(),
+        "initial transition fixture install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&initial_output.stdout),
+        String::from_utf8_lossy(&initial_output.stderr)
+    );
+    assert_installed_payload_matches(
+        &project.join(".agents/skills/omp-profiles-skill"),
+        &initial_payload,
+        "1.0.0",
+    );
+
+    let updated_payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.1.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Managed transition fixture, updated\n".to_vec(),
+        ),
+        (
+            PathBuf::from("settings"),
+            b"managed file after transition\n".to_vec(),
+        ),
+    ]);
+    publish_remote_skill_payload(&temp, &updated_payload);
+    (temp, project)
+}
+
+#[test]
+fn managed_update_rejects_nested_directory_to_file_transition_without_mutation() {
+    let (temp, project) = prepare_managed_directory_to_file_transition();
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let before = snapshot_tree(&temp.0);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "managed directory-to-file transition unexpectedly succeeded:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("settings"),
+        "transition refusal did not identify the conflicting settings path:\n{diagnostic}"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "directory-to-file transition refusal changed the managed tree or other fixture data"
+    );
+    assert!(
+        installed_skill.join("settings/nested.yaml").is_file(),
+        "the old managed nested file path was changed during transition refusal"
+    );
+}
+
+#[test]
+fn managed_update_rejects_file_to_nested_directory_transition_without_mutation() {
+    let (temp, project) = prepare_managed_file_to_directory_transition();
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let before = snapshot_tree(&temp.0);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "managed file-to-directory transition unexpectedly succeeded:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("settings"),
+        "transition refusal did not identify the conflicting settings path:\n{diagnostic}"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "file-to-directory transition refusal changed the managed tree or other fixture data"
+    );
+    assert!(
+        installed_skill.join("settings").is_file(),
+        "the old managed file path was changed during transition refusal"
+    );
+}
+
+#[test]
+fn managed_update_dry_run_rejects_file_to_nested_directory_transition() {
+    let (temp, project) = prepare_managed_file_to_directory_transition();
+    let before = snapshot_tree(&temp.0);
+
+    let output = install_authoring_skill(&temp, &project, "project", true);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "managed file-to-directory transition dry-run unexpectedly reported success:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("settings"),
+        "transition dry-run refusal did not identify the conflicting settings path:\n{diagnostic}"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "file-to-directory transition dry-run changed the filesystem"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn intermediate_symlink_in_cloned_skill_payload_is_refused_without_reading_outside_snapshot() {
+    let payload = skill_payload(
+        "1.0.0",
+        "# Outside snapshot\n\nThis payload is reached only through a symlink.\n",
+    );
+    let temp = TestDir::with_payload(payload.clone());
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    create_git_directory(&project);
+
+    let outside = temp.0.join("outside-snapshot");
+    let outside_agents = outside.join(".agents");
+    let outside_skill = outside_agents.join("skills/omp-profiles-skill");
+    for (relative, bytes) in &payload {
+        let path = outside_skill.join(relative);
+        fs::create_dir_all(path.parent().expect("skill payload file has no parent"))
+            .expect("failed to create outside-snapshot payload directory");
+        fs::write(path, bytes).expect("failed to write outside-snapshot payload");
+    }
+
+    let remote_source = temp.0.join("remote-source");
+    fs::remove_dir_all(remote_source.join(".agents"))
+        .expect("failed to remove regular remote skill directory");
+    symlink(&outside_agents, remote_source.join(".agents"))
+        .expect("failed to create intermediate source-payload symlink");
+    run_git(&remote_source, &["add", "-A"]);
+    run_git(
+        &remote_source,
+        &["commit", "-m", "replace source payload parent with symlink"],
+    );
+    run_git(&remote_source, &["push", "origin", "main"]);
+
+    let before = snapshot_tree(&temp.0);
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "authoring-skill install followed an intermediate symlink outside the pinned snapshot:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.to_lowercase().contains("symlink"),
+        "source-payload symlink refusal was not identified clearly:\n{diagnostic}"
+    );
+    assert!(
+        !project.join(".agents/skills/omp-profiles-skill").exists(),
+        "payload reached through the intermediate symlink was installed"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "refusing an intermediate source-payload symlink changed filesystem data"
+    );
+}
