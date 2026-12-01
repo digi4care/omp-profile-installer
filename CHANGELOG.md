@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-01
+
+### Added
+
+- Validate OMP-loadable extension entrypoints against `agent/config.yml`
+  during install/update preflight, honoring manifest precedence and shipped
+  ignore files; undeclared or escaping entries fail before mutation.
+- Add the repo-local profile-authoring skill and an `agent/config.yml` schema
+  aid to the example profile.
+
 ### Changed
 
 - Register package-relative `extensions:` entries in a pre-existing or
