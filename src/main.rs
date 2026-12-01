@@ -30,6 +30,7 @@
 // site; no other module may use `unsafe`.
 #[allow(unsafe_code)]
 mod anchored;
+mod authoring_skill;
 mod completions;
 mod config_mode;
 mod doctor;
@@ -119,56 +120,89 @@ struct ListArgs {
 
 #[derive(Args)]
 struct InstallArgs {
-    /// Profile package name
-    #[arg(short, long)]
-    profile: String,
+    /// Profile package name (required unless --authoring-skill)
+    #[arg(
+        short,
+        long,
+        required_unless_present = "authoring_skill",
+        conflicts_with = "authoring_skill"
+    )]
+    profile: Option<String>,
     /// Profile source: 'github:OWNER/REPO' or a local path containing
-    /// a root config.yml package or a profiles/ catalog
-    #[arg(long, required = true)]
+    /// a root config.yml package or a profiles/ catalog (required unless
+    /// --authoring-skill)
+    #[arg(
+        long,
+        required_unless_present = "authoring_skill",
+        conflicts_with = "authoring_skill"
+    )]
     source: Option<String>,
     /// Git ref for a GitHub source; requires --source
-    #[arg(long = "ref", requires = "source")]
+    #[arg(long = "ref", requires = "source", conflicts_with = "authoring_skill")]
     reference: Option<String>,
     /// OMP target profile to install into (mutually exclusive with --agent-dir)
-    #[arg(long, conflicts_with = "agent_dir")]
+    #[arg(long, conflicts_with_all = ["agent_dir", "authoring_skill"])]
     target_profile: Option<String>,
     /// Target agent directory (default: 'omp config path' for the target profile)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "authoring_skill")]
     agent_dir: Option<String>,
     /// Stable install ID for this install (default: the target profile name, or
     /// the lowercased basename of the agent directory). The install ID is
     /// the registry key only: it never selects a target profile, agent
     /// directory, or PATH executable.
-    #[arg(long = "install-id")]
+    #[arg(long = "install-id", conflicts_with = "authoring_skill")]
     install_id: Option<String>,
     /// Name of the OMP-managed executable alias wrapper to create
     /// (requires --target-profile). It is independent of the registry
     /// install ID and never influences install selection.
-    #[arg(long, requires = "target_profile", conflicts_with = "agent_dir")]
+    #[arg(
+        long,
+        requires = "target_profile",
+        conflicts_with_all = ["agent_dir", "authoring_skill"]
+    )]
     alias: Option<String>,
     /// Explicit skills root: only skills/* install there
-    #[arg(long)]
+    #[arg(long, conflicts_with = "authoring_skill")]
     skills_dir: Option<String>,
     /// Merge the profile package config into the active config.yml, preserving
     /// target-profile values (this command only; never remembered)
-    #[arg(long, conflicts_with = "config_replace")]
+    #[arg(long, conflicts_with_all = ["config_replace", "authoring_skill"])]
     config_merge: bool,
     /// Replace the active config.yml with the profile package config, keeping a
     /// backup for remove (this command only; never remembered)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "authoring_skill")]
     config_replace: bool,
     /// Merge precedence when the target profile and profile package set the
     /// same key: target-profile (default) or profile (the profile package
     /// wins); requires --config-merge
-    #[arg(long, value_name = "WHEN", requires = "config_merge")]
+    #[arg(
+        long,
+        value_name = "WHEN",
+        requires = "config_merge",
+        conflicts_with = "authoring_skill"
+    )]
     config_precedence: Option<String>,
     /// Require the selected profile package's declared manifest version to
     /// match exactly; never a range, and never compared against the recorded
     /// version.
     /// Parsed as strict SemVer, so an invalid value is rejected before
     /// any source resolution or state/target access.
-    #[arg(long, value_name = "VERSION", value_parser = parse_semver)]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        value_parser = parse_semver,
+        conflicts_with = "authoring_skill"
+    )]
     version: Option<semver::Version>,
+    /// Install the bundled omp-profile-authoring skill into a project or
+    /// global skills root instead of a profile package; requires --scope
+    /// and rejects every package selector
+    #[arg(long, requires = "scope")]
+    authoring_skill: bool,
+    /// Installation scope for --authoring-skill: 'project' installs at the
+    /// nearest Git repository root, 'global' installs under $HOME
+    #[arg(long, value_enum, requires = "authoring_skill")]
+    scope: Option<authoring_skill::Scope>,
     /// Print the plan, change nothing
     #[arg(long)]
     dry_run: bool,
@@ -821,6 +855,21 @@ fn cross_profile_guidance(
 }
 
 fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
+    // The authoring-skill mode is self-contained and stateless: it
+    // resolves no source or OMP profile, touches no registry, manifest,
+    // or cache state, and writes only under its scope root, so it
+    // short-circuits before every piece of package-install machinery.
+    if args.authoring_skill {
+        let scope = args.scope.ok_or_else(|| {
+            CliError::Usage("--scope is required with --authoring-skill".to_string())
+        })?;
+        return authoring_skill::run(scope, args.dry_run, args.json);
+    }
+    // clap requires --profile unless --authoring-skill; the fallback
+    // keeps the invariant explicit instead of panicking.
+    let profile = args.profile.clone().ok_or_else(|| {
+        CliError::Usage("--profile is required unless --authoring-skill is given".to_string())
+    })?;
     let anchor = state_anchor()?;
     // Validate values derivable without resolving an OMP profile first:
     // `omp --profile NAME config path` can create a missing profile dir.
@@ -868,7 +917,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             .as_deref()
             .and_then(|install_id| registry_doc.get(install_id))
         {
-            Some(existing) if existing.profile == args.profile => {
+            Some(existing) if existing.profile == profile => {
                 let probe = profiles::resolve_target_read_only(&target_opts)?;
                 if probe.agent_dir == existing.agent_dir {
                     alias_probe = Some(probe);
@@ -904,7 +953,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // never shared between installs.
     registry::validate_alias(&install_id)?;
     if let Some(existing) = registry_doc.get(&install_id)
-        && (existing.agent_dir != target.agent_dir || existing.profile != args.profile)
+        && (existing.agent_dir != target.agent_dir || existing.profile != profile)
     {
         return Err(CliError::Usage(format!(
             "install ID '{install_id}' is already registered for '{}' in {}; it \
@@ -913,7 +962,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
              target; otherwise choose another --install-id",
             existing.profile,
             existing.agent_dir.display(),
-            args.profile,
+            profile,
             target.agent_dir.display()
         )));
     }
@@ -942,7 +991,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // and leave an unregistered install behind.
     let source_spec = resolved.source_spec();
     let overlay_digest = if matches!(source_spec, SourceSpec::Local { .. }) {
-        let profile_dir = profile::find_profile(resolved.tree_root(), &args.profile, true)?;
+        let profile_dir = profile::find_profile(resolved.tree_root(), &profile, true)?;
         Some(source::overlay_digest(&profile_dir)?)
     } else {
         None
@@ -963,7 +1012,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // check under the lock before mutating, so a config edited in
     // between still fails closed.
     if let Err(exc) =
-        install::preflight_config_types(resolved.tree_root(), &args.profile, Some(&agent_dir_text))
+        install::preflight_config_types(resolved.tree_root(), &profile, Some(&agent_dir_text))
     {
         // Same cache bounding as the `install::run` error path below: a
         // GitHub checkout may already be persistent in the source cache.
@@ -984,7 +1033,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // under the lock before mutating.
     if let Err(exc) = install::preflight_target_links(
         resolved.tree_root(),
-        &args.profile,
+        &profile,
         Some(&agent_dir_text),
         args.skills_dir.as_deref(),
         &anchor,
@@ -1003,7 +1052,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             exc,
             &registry_doc,
             &install_id,
-            &args.profile,
+            &profile,
             &target.agent_dir,
         ));
     }
@@ -1012,10 +1061,10 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // state home, and a refused install must leave no side effects
     // behind. `install::run` repeats this check under the lock before
     // mutating, so a source edited in between still fails closed.
-    let profile_dir = profile::find_profile(resolved.tree_root(), &args.profile, true)?;
+    let profile_dir = profile::find_profile(resolved.tree_root(), &profile, true)?;
     let profile_meta = profile::profile_metadata(&profile_dir)?;
     if let Err(exc) = install::validate_declared_version(
-        &args.profile,
+        &profile,
         &profile_dir.join("config.yml"),
         &profile::meta_version(&profile_meta),
         args.version.as_ref(),
@@ -1049,7 +1098,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let (locked_doc, manifest_slot, manifest_path) = if _lock.is_some() {
         let locked_doc = registry::load_registry(&anchor)?;
         if let Some(existing) = locked_doc.get(&install_id)
-            && (existing.agent_dir != target.agent_dir || existing.profile != args.profile)
+            && (existing.agent_dir != target.agent_dir || existing.profile != profile)
         {
             let exc = CliError::Usage(format!(
                 "install ID '{install_id}' is already registered for '{}' in {}; it \
@@ -1058,7 +1107,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
                  target; otherwise choose another --install-id",
                 existing.profile,
                 existing.agent_dir.display(),
-                args.profile,
+                profile,
                 target.agent_dir.display()
             ));
             let mut out = Vec::new();
@@ -1081,7 +1130,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let mut out = Vec::new();
     let code = match install::run(
         &install::InstallOptions {
-            profile: &args.profile,
+            profile: &profile,
             profile_root: resolved.tree_root(),
             state_anchor: &anchor,
             agent_dir: Some(&agent_dir_text),
@@ -1116,7 +1165,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
                 exc,
                 locked_doc.as_ref().unwrap_or(&registry_doc),
                 &install_id,
-                &args.profile,
+                &profile,
                 &target.agent_dir,
             ));
         }
@@ -1136,7 +1185,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     if args.dry_run {
         out.push(format!(
             "dry-run: would install '{}' into {} as install ID '{install_id}'",
-            args.profile,
+            profile,
             target.agent_dir.display()
         ));
         // OMP alias creation is delegated only on a real install. The
@@ -1160,7 +1209,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     let mut entry = RegistryEntry::new(
         target.agent_dir.clone(),
         target.target_profile.clone(),
-        args.profile.clone(),
+        profile.clone(),
         source_spec,
         args.reference.clone(),
         resolved.commit().map(str::to_string),
@@ -1186,7 +1235,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         let mut doc = registry::load_registry(&anchor)?;
         let old_source = doc.get(&install_id).map(|existing| existing.source.clone());
         if let Some(existing) = doc.get(&install_id) {
-            if existing.agent_dir != target.agent_dir || existing.profile != args.profile {
+            if existing.agent_dir != target.agent_dir || existing.profile != profile {
                 return Err(CliError::Registry(format!(
                     "install ID '{install_id}' changed concurrently (now '{}' \
                      in {}); refusing to overwrite it",
@@ -1219,7 +1268,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
         let recovery = format!(
             "re-run 'install --profile {} --agent-dir {}' once the registry is \
              writable; the reinstall is recorded as an upsert",
-            args.profile,
+            profile,
             target.agent_dir.display()
         );
         return Err(registry_commit_failed(
@@ -1229,7 +1278,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
 
     out.push(format!(
         "recorded install ID '{install_id}' for '{}' in {}",
-        args.profile,
+        profile,
         target.agent_dir.display()
     ));
 
@@ -1250,9 +1299,9 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     // the registry install ID, and installs without --alias keep their
     // registry-only semantics. Unreachable on dry runs, which returned
     // before the registry commit above.
-    if let Some(profile) = args.target_profile.as_deref()
+    if let Some(omp_profile) = args.target_profile.as_deref()
         && let Some(shell_alias) = args.alias.as_deref()
-        && let Err(exc) = profiles::create_profile_alias(profile, shell_alias)
+        && let Err(exc) = profiles::create_profile_alias(omp_profile, shell_alias)
     {
         // The install and the registry commit succeeded and are not
         // rolled back; preserve the accumulated human lines (stderr in
@@ -1263,8 +1312,8 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             "installed '{}' into {} as install ID '{install_id}' and recorded it \
              in the registry, but the shell alias could not be created: {exc}\n\
              the profile install is complete; recover by running \
-             'omp --profile {profile} --alias {shell_alias}' manually",
-            args.profile,
+             'omp --profile {omp_profile} --alias {shell_alias}' manually",
+            profile,
             target.agent_dir.display(),
         )));
     }

@@ -3067,3 +3067,76 @@ fn zsh_completion_inserts_profile_names_with_spaces_as_one_word() {
         "expected final parsed word to be the complete escaped profile name; ZLE parsed:\n{output}"
     );
 }
+
+#[test]
+fn authoring_skill_requires_a_valid_scope_and_rejects_package_selectors() {
+    let temp = TestDir::new();
+    let cases: [(&[&str], &str); 3] = [
+        (&["install", "--authoring-skill"], "--scope"),
+        (
+            &["install", "--authoring-skill", "--scope", "invalid"],
+            "--scope",
+        ),
+        (
+            &[
+                "install",
+                "--authoring-skill",
+                "--scope",
+                "project",
+                "--profile",
+                "cli-contract-fixture",
+                "--source",
+                "source",
+            ],
+            "--profile",
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (args, expected_error_detail) in cases {
+        let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
+        command.args(args);
+        let output = command.output().expect("failed to execute omp-profile");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(2) {
+            failures.push(format!(
+                "{args:?}: expected usage exit 2, got {:?}:\n{stderr}",
+                output.status.code()
+            ));
+        }
+        if !stderr.contains(expected_error_detail) {
+            failures.push(format!(
+                "{args:?}: error omitted expected detail {expected_error_detail:?}:\n{stderr}"
+            ));
+        }
+        if stderr.contains("unexpected argument '--authoring-skill'") {
+            failures.push(format!(
+                "{args:?}: authoring-skill mode was rejected as an unsupported option:\n{stderr}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "invalid authoring-skill invocations were not rejected for the expected reasons:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn install_still_accepts_existing_profile_package_inputs() {
+    let temp = TestDir::new();
+    let source_root = temp.0.join("source");
+    let target = temp.0.join("targets/package-install");
+    write_cli_fixture_profile(&source_root);
+
+    install_cli_fixture(&temp, &source_root, "package-contract", &target, None);
+
+    assert_eq!(
+        fs::read(target.join("config.yml")).expect("package config was not installed"),
+        b"task:\n  eager: true\n"
+    );
+    assert_eq!(
+        fs::read(target.join("skills/fixture.md")).expect("package skill was not installed"),
+        b"fixture skill\n"
+    );
+}

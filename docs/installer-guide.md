@@ -127,6 +127,43 @@ omp-profile install --profile omp-profile-example \
 - `update` refuses to move an install to an older package version, so a
   stale `--ref` or source cannot silently roll you back.
 
+## The bundled authoring skill (`--authoring-skill`)
+
+`install --authoring-skill` installs exactly one thing: the
+`omp-profile-authoring` skill bundled with the CLI. It is a separate install
+mode, not a profile-package install:
+
+```sh
+# Into the current Git repository:
+omp-profile install --authoring-skill --scope project
+
+# Into your home directory (available to OMP and compatible tools):
+omp-profile install --authoring-skill --scope global
+```
+
+- **Payload.** The skill's files (`SKILL.md` plus its `references/*.md`) are
+  embedded in the signed CLI binary at compile time. There is no `--source`
+  to point elsewhere: this mode installs only this bundled skill, never a
+  profile package and never arbitrary skills. `--authoring-skill` therefore
+  does not take `--source` or `--profile`, and combining it with the
+  profile-package selectors is a usage error.
+- **`--scope project`** installs under `.agents/skills/omp-profile-authoring/`
+  at the root of the current Git repository. The root is the nearest ancestor
+  containing a `.git` entry — both a `.git` directory and a worktree `.git`
+  file count. Outside a Git repository the command fails instead of guessing
+  a location.
+- **`--scope global`** installs under `$HOME/.agents/skills/omp-profile-authoring/`.
+- **`--dry-run`** prints the plan and writes nothing, per the shared dry-run
+  convention above; `--json` is accepted as on every other command.
+
+The install is fail-closed against whatever already occupies the target: a
+symlink at the skill path, or an existing file whose bytes differ from the
+bundled payload, stops the install before anything is written — existing
+project or global content is never overwritten. Re-running the install over
+a byte-identical payload is a no-op. There is no registry entry, ownership
+manifest, or lifecycle command for this mode: to remove the skill, delete
+its directory.
+
 ## Profiles, install IDs, and shared agent directories
 
 Each install ID maps to exactly one target. Re-installing under the same
