@@ -1385,4 +1385,175 @@ mod tests {
             TREE_CONTENTS
         );
     }
+    #[test]
+    fn resolve_publishes_checkout_under_relative_cache_root() {
+        const CHILD_MODE: &str = "OMP_SOURCE_RELATIVE_CACHE_ROOT_TEST_CHILD";
+        const FIXTURE_ROOT: &str = "OMP_SOURCE_RELATIVE_CACHE_ROOT_TEST_FIXTURE_ROOT";
+        const CACHE_ROOT: &str = "relative-cache-parent/cache";
+        const TREE_MARKER: &str = "checkout-tree.txt";
+        const TREE_CONTENTS: &[u8] = b"pinned checkout tree\n";
+
+        if std::env::var_os(CHILD_MODE).is_some() {
+            let _cleanup_git_cwds = GitCwdCleanup;
+            let fixture_root =
+                PathBuf::from(std::env::var_os(FIXTURE_ROOT).expect("missing fixture root"));
+            let home = fixture_root.join("home");
+            let remote = fixture_root.join("remote.git");
+            let source = fixture_root.join("source");
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet", "--bare"]).arg(&remote);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet"]).arg(&source);
+            run_fixture_git(&mut command);
+            std::fs::write(source.join(TREE_MARKER), TREE_CONTENTS)
+                .expect("failed to create fixture checkout tree");
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["add", "--", TREE_MARKER]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args([
+                    "-c",
+                    "user.name=Relative cache root test",
+                    "-c",
+                    "user.email=relative-cache-root@example.invalid",
+                    "-C",
+                ])
+                .arg(&source)
+                .args(["commit", "--quiet", "-m", "fixture"]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["rev-parse", "HEAD"]);
+            let commit = run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["push", "--quiet"])
+                .arg(&remote)
+                .arg("HEAD:refs/heads/main");
+            run_fixture_git(&mut command);
+
+            std::fs::create_dir("relative-cache-parent")
+                .expect("failed to create relative cache root parent");
+
+            let git_config = format!(
+                "[url \"file://{}\"]\n\tinsteadOf = https://github.com/owner/repo.git\n",
+                remote.display()
+            );
+            std::fs::write(home.join("gitconfig"), git_config)
+                .expect("failed to configure fixture remote rewrite");
+
+            let checkout = resolve(
+                "github:owner/repo",
+                Some(&commit),
+                Some(Path::new(CACHE_ROOT)),
+            )
+            .expect("resolve failed to publish fixture checkout");
+            let expected_root = std::env::current_dir()
+                .expect("failed to read child working directory")
+                .join(CACHE_ROOT)
+                .join("owner")
+                .join("repo")
+                .join(&commit);
+            assert_eq!(
+                std::env::current_dir()
+                    .expect("failed to read child working directory")
+                    .join(&checkout.root),
+                expected_root,
+                "resolve returned a checkout outside the relative cache root"
+            );
+            assert_eq!(
+                std::fs::read(expected_root.join(CHECKOUT_MARKER))
+                    .expect("checkout marker was not published under relative cache root"),
+                commit.as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(expected_root.join(TREE_MARKER))
+                    .expect("fixture payload was not published under relative cache root"),
+                TREE_CONTENTS
+            );
+            assert!(
+                !std::env::current_dir()
+                    .expect("failed to read child working directory")
+                    .join("owner")
+                    .exists(),
+                "stray checkout directory was created outside the relative cache root"
+            );
+            return;
+        }
+
+        let fixture = TestDir::new();
+        let home = fixture.0.join("home");
+        std::fs::create_dir(&home).expect("failed to create isolated Git home");
+        std::fs::create_dir(home.join("xdg")).expect("failed to create isolated XDG config");
+        std::fs::write(home.join("gitconfig"), b"").expect("failed to create empty Git config");
+
+        let relative_root = RelativeTestDir::new();
+        let child =
+            Command::new(std::env::current_exe().expect("failed to locate test executable"))
+                .args([
+                    "--exact",
+                    "source::tests::resolve_publishes_checkout_under_relative_cache_root",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join("xdg"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+                .env(CHILD_MODE, "1")
+                .env(FIXTURE_ROOT, &fixture.0)
+                .current_dir(&relative_root.0)
+                .output()
+                .expect("failed to start isolated test subprocess");
+        assert!(
+            child.status.success(),
+            "relative cache root test subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+
+        let expected_root = relative_root.0.join(CACHE_ROOT).join("owner").join("repo");
+        let mut entries = std::fs::read_dir(&expected_root)
+            .expect("relative cache root did not contain published repo")
+            .flatten()
+            .map(|entry| entry.path());
+        let checkout = entries
+            .next()
+            .expect("published checkout directory missing");
+        assert!(
+            entries.next().is_none(),
+            "unexpected extra cache entry published"
+        );
+        assert_eq!(
+            std::fs::read(checkout.join(CHECKOUT_MARKER))
+                .expect("checkout marker missing under relative cache root")
+                .len(),
+            40
+        );
+        assert_eq!(
+            std::fs::read(checkout.join(TREE_MARKER))
+                .expect("fixture payload missing under relative cache root"),
+            TREE_CONTENTS
+        );
+        assert!(
+            !relative_root.0.join("owner").exists(),
+            "stray checkout directory was created outside the relative cache root"
+        );
+    }
 }
