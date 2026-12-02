@@ -226,7 +226,23 @@ fn validate_ref(reference: &str) -> Result<(), CliError> {
 /// remote lookups are cwd-independent — so discovery is not merely
 /// neutralized but confined.
 fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
-    let cwd = std::env::temp_dir().join(staging_name("omp-git-cwd"));
+    // Git compares GIT_CEILING_DIRECTORIES entries against the absolute
+    // path of each directory it walks through, so both the private
+    // working directory and every ceiling entry must be absolute. A
+    // relative TMPDIR makes std::env::temp_dir() relative: the OS would
+    // still resolve current_dir against the caller's cwd, but the
+    // relative ceiling entries would never match the absolute walk-up
+    // path, letting discovery climb into the caller's repository.
+    // Resolve the temp base against the caller's cwd once, up front.
+    let temp_base = std::env::temp_dir();
+    let temp_base = if temp_base.is_absolute() {
+        temp_base
+    } else {
+        std::env::current_dir()
+            .map_err(|err| io_err(Path::new("."), err))?
+            .join(temp_base)
+    };
+    let cwd = temp_base.join(staging_name("omp-git-cwd"));
     std::fs::create_dir(&cwd).map_err(|err| io_err(&cwd, err))?;
     let result = (|| {
         let mut ceilings: Vec<PathBuf> = Vec::new();
@@ -237,9 +253,19 @@ fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
         while let Some(arg) = rest.next() {
             if *arg == "-C"
                 && let Some(target) = rest.next()
-                && let Some(parent) = Path::new(target).parent()
             {
-                ceilings.push(parent.to_path_buf());
+                // Git resolves a relative -C target against its own
+                // working directory — the private cwd — so the ceiling
+                // for its parent must be derived from that same base.
+                let target = Path::new(target);
+                let target = if target.is_absolute() {
+                    target.to_path_buf()
+                } else {
+                    cwd.join(target)
+                };
+                if let Some(parent) = target.parent() {
+                    ceilings.push(parent.to_path_buf());
+                }
             }
         }
         let ceilings = std::env::join_paths(&ceilings).map_err(|err| {
@@ -1118,9 +1144,33 @@ mod tests {
 
         drop(checkout);
 
+        let marker_path = checkout_dir.join(CHECKOUT_MARKER);
+        let lease_path = checkout_dir.join(LEASE_FILE);
+        let checkout_exists = checkout_dir.exists();
+        let marker_exists = marker_path.exists();
+        let lease_exists = lease_path.exists();
+        let exclusive_try_lock = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lease_path)
+        {
+            Ok(file) => {
+                let result = file
+                    .try_lock()
+                    .map(|()| true)
+                    .map_err(|error| format!("{error:?}"));
+                drop(file);
+                result
+            }
+            Err(error) => Err(error.to_string()),
+        };
+
         assert_eq!(
             prune_cache(&cache_root, &source, &referenced, 0).unwrap(),
-            1
+            1,
+            "after dropping checkout: checkout_exists={checkout_exists}, \
+             marker_exists={marker_exists}, lease_exists={lease_exists}, \
+             exclusive_try_lock={exclusive_try_lock:?}"
         );
         assert!(!checkout_dir.exists(), "unleased checkout was not pruned");
     }

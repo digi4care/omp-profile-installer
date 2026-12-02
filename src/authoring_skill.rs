@@ -34,9 +34,19 @@
 //! but only when every managed file still matches its recorded hash.
 //! Modified or missing managed files, symlinks, an invalid manifest, or
 //! an untracked file conflicting with a new payload path all refuse the
-//! update with the whole target tree untouched; obsolete managed files
-//! are removed only after they are verified unchanged, and unrelated
-//! untracked files are preserved. A target directory without a manifest
+//! update with the whole target tree untouched. The update itself is
+//! transactional: payload writes, obsolete-file removals, and the
+//! manifest write are journaled, and a failure in any phase — including
+//! the final quarantine cleanup — rolls every earlier change back
+//! without clobbering concurrent edits (a file changed again after this
+//! run wrote it is preserved and reported, never overwritten). Obsolete
+//! managed files are never unlinked in place: each is atomically
+//! renamed into an anchored, same-filesystem quarantine inside the
+//! skill directory and its moved bytes are verified against the
+//! recorded hash before deletion — a file modified after the preflight
+//! is moved straight back, never over a concurrently recreated
+//! original, and the update refuses. Unrelated untracked files are
+//! preserved. A target directory without a manifest
 //! is adopted only when its complete regular-file set is byte-identical
 //! to the current payload; otherwise it is refused as unmanaged.
 
@@ -59,6 +69,12 @@ const SKILL_DIR: &str = ".agents/skills/omp-profiles-skill";
 /// semantic version and a SHA-256 per installed payload file, so later
 /// installs can tell an untouched install from local edits.
 const MANIFEST_FILE: &str = ".omp-profile-installer.json";
+
+/// Prefix of the per-run quarantine directory inside the skill
+/// directory: during an update, obsolete managed files are atomically
+/// renamed into it and their moved bytes verified against the recorded
+/// hash before they are deleted.
+const QUARANTINE_PREFIX: &str = ".omp-profile-installer.quarantine-";
 
 /// Where `--authoring-skill` installs the skill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -415,7 +431,15 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
         Scope::Project => project_root()?,
         Scope::Global => global_root()?,
     };
+    run_at(&root, scope, dry_run, json)
+}
 
+/// The install itself against an already-resolved scope root. Split from
+/// `run` (pure extraction, no behavior change) so the `cfg(test)`-only unit
+/// tests in `authoring_skill_update_tests.rs` can drive the exact
+/// production update path with an explicit root — no cwd or HOME
+/// manipulation — via `super::run_at(root, scope, dry_run, json)`.
+fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliError> {
     // Fetch and validate the full remote payload before the target is
     // touched: the remote's default HEAD is pinned to one commit and
     // shallow-checked out into a temporary snapshot that `checkout`
@@ -434,7 +458,7 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
     // roots of profile installs: every later probe and write is
     // descriptor-relative, so a link swapped into the target path fails
     // closed instead of redirecting the install.
-    let pin = match RootFd::open_strict_root(&root).map_err(|err| io_err(&root, err))? {
+    let pin = match RootFd::open_strict_root(root).map_err(|err| io_err(root, err))? {
         StrictRoot::Pinned(pin) => pin,
         StrictRoot::Absent => {
             return Err(CliError::Profile(format!(
@@ -478,7 +502,9 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
 
     // A manifest marks a managed install. Anything other than a regular
     // file at the manifest path refuses rather than being silently
-    // reinterpreted as an unmanaged target.
+    // reinterpreted as an unmanaged target. The raw manifest bytes are
+    // kept alongside the parsed form: an update that fails after writing
+    // the new manifest rolls back by restoring exactly these bytes.
     let manifest_rel = format!("{SKILL_DIR}/{MANIFEST_FILE}");
     let installed = match (
         dir_kind,
@@ -495,7 +521,7 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
                          vanished while reading it"
                     ))
                 })?;
-            Some(parse_installed_manifest(&bytes)?)
+            Some((parse_installed_manifest(&bytes)?, bytes))
         }
         (Some(EntryKind::Directory), Some(_)) => {
             return Err(CliError::Usage(format!(
@@ -522,7 +548,7 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
         out
     };
 
-    if let Some(installed) = installed {
+    if let Some((installed, installed_manifest)) = installed {
         if installed.version > version {
             return Err(CliError::Usage(format!(
                 "refusing to downgrade the authoring skill from {} to \
@@ -694,46 +720,21 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
         let mut out = header(Some(&installed.version));
         let mut written = 0usize;
         let mut unchanged = 0usize;
-        for (rel, bytes) in &files {
-            let path = format!("{SKILL_DIR}/{rel}");
-            match target_files.get(rel) {
-                Some(existing) if existing == bytes => {
-                    unchanged += 1;
-                    out.push(format!("unchanged {path}"));
-                }
-                _ if dry_run => out.push(format!("would write {path}")),
-                _ => {
-                    pin.write_atomic(&path, bytes, None)
-                        .map_err(|err| io_err(&root.join(&path), err))?;
-                    written += 1;
-                    out.push(format!("updated {path}"));
-                }
-            }
-        }
-        let mut removed = 0usize;
-        for rel in &obsolete {
-            // Obsolete managed file: verified unchanged in the preflight,
-            // so removing it loses no local edits.
-            let path = format!("{SKILL_DIR}/{rel}");
-            if dry_run {
-                out.push(format!("would remove {path}"));
-            } else {
-                pin.remove_file(&path)
-                    .map_err(|err| io_err(&root.join(&path), err))?;
-                removed += 1;
-                out.push(format!("removed {path}"));
-            }
-        }
-        // The manifest is written last so it never describes files that
-        // are not on disk yet.
         if dry_run {
+            for (rel, bytes) in &files {
+                let path = format!("{SKILL_DIR}/{rel}");
+                match target_files.get(rel) {
+                    Some(existing) if existing == bytes => {
+                        unchanged += 1;
+                        out.push(format!("unchanged {path}"));
+                    }
+                    _ => out.push(format!("would write {path}")),
+                }
+            }
+            for rel in &obsolete {
+                out.push(format!("would remove {SKILL_DIR}/{rel}"));
+            }
             out.push(format!("would write {manifest_rel}"));
-        } else {
-            pin.write_atomic(&manifest_rel, &manifest, None)
-                .map_err(|err| io_err(&root.join(&manifest_rel), err))?;
-            out.push(format!("wrote {manifest_rel}"));
-        }
-        if dry_run {
             out.push(format!(
                 "dry-run: no changes made (update from {} to {version}: {} \
                  file(s) would be written, {} removed, {unchanged} unchanged)",
@@ -741,14 +742,209 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
                 files.len() - unchanged + 1,
                 obsolete.len()
             ));
+            return crate::finish("install", json, out, 0);
+        }
+
+        // The update applies in four phases — payload writes, obsolete
+        // quarantine, the manifest write, and the quarantine cleanup —
+        // and every mutation is journaled so a failure in any phase rolls
+        // the earlier ones back, restoring the pre-update tree. The
+        // rollback never clobbers a change made after this run's own
+        // mutation: a written file is restored only while its bytes are
+        // still the ones this run wrote, and a quarantined file is moved
+        // back only while its original path is still free; anything else
+        // is preserved in place and named in the error report.
+        let mut journal: Vec<UpdateMutation> = Vec::new();
+
+        // Phase 0: the quarantine directory for obsolete managed files —
+        // anchored inside the skill directory (the same filesystem by
+        // construction), owner-only, and named with a per-run nonce so it
+        // can never collide with a payload path. The cleanup phase (or
+        // the rollback) removes it again.
+        let quarantine_rel = if obsolete.is_empty() {
+            None
         } else {
-            out.push(format!(
-                "updated the omp-profiles-skill skill from {} to {version} in \
-                 {} ({written} written, {removed} removed, {unchanged} unchanged)",
-                installed.version,
-                target_dir.display()
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            let rel = format!(
+                "{SKILL_DIR}/{QUARANTINE_PREFIX}{}-{nonce}",
+                std::process::id()
+            );
+            pin.makedirs(&rel, 0o700, true)
+                .map_err(|err| io_err(&root.join(&rel), err))?;
+            Some(rel)
+        };
+
+        // Phase 1: payload writes.
+        for (rel, bytes) in &files {
+            let path = format!("{SKILL_DIR}/{rel}");
+            match target_files.get(rel) {
+                Some(existing) if existing == bytes => {
+                    unchanged += 1;
+                    out.push(format!("unchanged {path}"));
+                }
+                _ => {
+                    if let Err(err) = pin.write_atomic(&path, bytes, None) {
+                        return Err(rollback_error(
+                            io_err(&root.join(&path), err),
+                            rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                        ));
+                    }
+                    journal.push(UpdateMutation::Written {
+                        rel: rel.clone(),
+                        previous: target_files.get(rel).cloned(),
+                        written: bytes.clone(),
+                    });
+                    written += 1;
+                    out.push(format!("updated {path}"));
+                    // Test-only seam (`cfg(test)` only; absent from runtime
+                    // binaries): fires once after the first payload write;
+                    // an error aborts the update here, rolling the write
+                    // back before the remaining writes, the quarantine,
+                    // and the manifest write.
+                    #[cfg(test)]
+                    if let Err(err) = update_test_seam::after_first_payload_write() {
+                        return Err(rollback_error(
+                            io_err(&root.join(&path), err),
+                            rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Phase 2: obsolete managed files. Each is atomically renamed
+        // into the quarantine and the moved bytes are re-read and
+        // verified against the recorded hash before anything is deleted:
+        // a file that no longer matches was modified after the preflight,
+        // so it is moved straight back — never over a concurrently
+        // recreated original — and the update refuses and rolls back.
+        // Test-only seam (`cfg(test)` only; absent from runtime
+        // binaries): fires once here — after the preflight and the
+        // payload writes, immediately before the first obsolete managed
+        // file is quarantined — so a test can synchronously edit an
+        // obsolete file mid-update.
+        #[cfg(test)]
+        update_test_seam::before_obsolete_removal();
+        let mut removed = 0usize;
+        if let Some(quarantine) = &quarantine_rel {
+            for (index, rel) in obsolete.iter().enumerate() {
+                let path = format!("{SKILL_DIR}/{rel}");
+                let entry = format!("{quarantine}/{index}");
+                if let Err(err) = pin.rename(&path, &entry) {
+                    return Err(rollback_error(
+                        io_err(&root.join(&path), err),
+                        rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                    ));
+                }
+                let expected = &installed.files[rel.as_str()];
+                let moved = pin.read_file(&entry).ok().flatten();
+                match moved {
+                    Some(bytes) if sha256_hex(&bytes) == *expected => {
+                        journal.push(UpdateMutation::Quarantined {
+                            rel: (*rel).clone(),
+                            entry,
+                            bytes,
+                        });
+                        removed += 1;
+                        out.push(format!("removed {path}"));
+                    }
+                    moved => {
+                        // The moved bytes no longer match the recorded
+                        // hash: the file changed after the preflight.
+                        // Move it straight back — never over a
+                        // concurrently recreated original — roll
+                        // everything else back, and refuse.
+                        let mut report = Vec::new();
+                        match pin.move_noreplace(&entry, &path) {
+                            Ok(()) => {}
+                            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                                report.push(format!(
+                                    "{path} was recreated while the update ran; \
+                                     refusing to clobber it — the modified bytes \
+                                     remain quarantined at {entry}"
+                                ));
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                // The quarantined copy vanished before it
+                                // could be moved back; recreate the file
+                                // from the bytes read above, when any.
+                                match moved {
+                                    Some(bytes) => match pin.write_exclusive(&path, &bytes, None) {
+                                        Ok(true) => {}
+                                        Ok(false) => report.push(format!(
+                                            "{path} was recreated while the \
+                                                 update ran; refusing to clobber \
+                                                 it — its modified bytes could \
+                                                 not be restored"
+                                        )),
+                                        Err(err) => report.push(format!(
+                                            "could not recreate {path} from \
+                                                 the modified bytes read from \
+                                                 quarantine: {err}"
+                                        )),
+                                    },
+                                    None => report.push(format!(
+                                        "could not restore {path}: the quarantined \
+                                         copy at {entry} vanished while the \
+                                         update ran"
+                                    )),
+                                }
+                            }
+                            Err(err) => report.push(format!(
+                                "could not move the modified {path} back from \
+                                 quarantine ({err}); its bytes remain at {entry}"
+                            )),
+                        }
+                        report.extend(rollback_update(&pin, &journal, quarantine_rel.as_deref()));
+                        return Err(rollback_error(
+                            CliError::Usage(format!(
+                                "refusing to update the authoring skill: {path} \
+                                 no longer matches its recorded hash (it changed \
+                                 while the update ran)"
+                            )),
+                            report,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Phase 3: the manifest, last of the tree mutations so it never
+        // describes files that are not on disk yet.
+        if let Err(err) = pin.write_atomic(&manifest_rel, &manifest, None) {
+            return Err(rollback_error(
+                io_err(&root.join(&manifest_rel), err),
+                rollback_update(&pin, &journal, quarantine_rel.as_deref()),
             ));
         }
+        journal.push(UpdateMutation::Written {
+            rel: MANIFEST_FILE.to_string(),
+            previous: Some(installed_manifest),
+            written: manifest.clone(),
+        });
+        out.push(format!("wrote {manifest_rel}"));
+
+        // Phase 4: delete the quarantined obsolete files. A failure here
+        // rolls the whole update back like any other phase; the
+        // quarantined bytes are still journaled, so the rollback can
+        // recreate even entries the failed cleanup already deleted.
+        if let Some(quarantine) = &quarantine_rel
+            && let Err(err) = pin.remove_tree(quarantine)
+        {
+            return Err(rollback_error(
+                io_err(&root.join(quarantine), err),
+                rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+            ));
+        }
+        out.push(format!(
+            "updated the omp-profiles-skill skill from {} to {version} in \
+             {} ({written} written, {removed} removed, {unchanged} unchanged)",
+            installed.version,
+            target_dir.display()
+        ));
         return crate::finish("install", json, out, 0);
     }
 
@@ -881,3 +1077,238 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
     }
     crate::finish("install", json, out, 0)
 }
+
+/// One mutation an update applied to the target tree, journaled so a
+/// later failure can undo it. The journal carries the bytes each
+/// mutation needs to be undone: rollback must not depend on the
+/// quarantine directory or on re-reading a file a failed cleanup may
+/// already have deleted.
+enum UpdateMutation {
+    /// `write_atomic` replaced (or created) the payload-relative file
+    /// `rel`. `previous` holds the bytes it replaced (`None` when the
+    /// file was absent); `written` holds the bytes this run wrote.
+    Written {
+        rel: String,
+        previous: Option<Vec<u8>>,
+        written: Vec<u8>,
+    },
+    /// The obsolete managed file at payload-relative `rel` was renamed
+    /// into the quarantine entry `entry` (a full
+    /// `{SKILL_DIR}/{QUARANTINE_PREFIX}…` path) after its moved bytes
+    /// verified against the recorded hash; `bytes` are those verified
+    /// bytes.
+    Quarantined {
+        rel: String,
+        entry: String,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Undo every journaled mutation in reverse order after a mid-update
+/// failure, then best-effort remove the quarantine directory. The
+/// rollback never clobbers a change made after this run's own mutation:
+/// a written file is restored only while its current bytes are still
+/// the ones this run wrote, and a quarantined file is moved back only
+/// while its original path is still free (a concurrently recreated
+/// original is preserved, with the quarantined copy left in place).
+/// Returns one report line per mutation that could not be fully undone.
+fn rollback_update(
+    pin: &RootFd,
+    journal: &[UpdateMutation],
+    quarantine_rel: Option<&str>,
+) -> Vec<String> {
+    let mut report = Vec::new();
+    for mutation in journal.iter().rev() {
+        match mutation {
+            UpdateMutation::Written {
+                rel,
+                previous,
+                written,
+            } => {
+                let path = format!("{SKILL_DIR}/{rel}");
+                match pin.read_file(&path) {
+                    Ok(Some(current)) if &current == written => {
+                        let undone = match previous {
+                            Some(bytes) => pin.write_atomic(&path, bytes, None),
+                            None => pin.remove_file(&path),
+                        };
+                        if let Err(err) = undone {
+                            report.push(format!("could not restore {path}: {err}"));
+                        }
+                    }
+                    Ok(Some(_)) => report.push(format!(
+                        "{path} changed again after this update wrote it; \
+                         leaving the newer content in place"
+                    )),
+                    Ok(None) => report.push(format!(
+                        "{path} vanished after this update wrote it; \
+                         nothing to restore over"
+                    )),
+                    Err(err) => {
+                        report.push(format!("could not re-read {path} to roll it back: {err}"));
+                    }
+                }
+            }
+            UpdateMutation::Quarantined { rel, entry, bytes } => {
+                let path = format!("{SKILL_DIR}/{rel}");
+                match pin.move_noreplace(entry, &path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        report.push(format!(
+                            "{path} was recreated while the update ran; refusing \
+                             to clobber it — the quarantined copy remains at {entry}"
+                        ));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        // The quarantined copy is gone (a failed cleanup
+                        // deleted it before the rollback ran): recreate
+                        // the file from the journaled verified bytes,
+                        // still without replacing a concurrently
+                        // recreated original.
+                        match pin.write_exclusive(&path, bytes, None) {
+                            Ok(true) => {}
+                            Ok(false) => report.push(format!(
+                                "{path} was recreated while the update ran; \
+                                 refusing to clobber it — its verified bytes \
+                                 could not be restored"
+                            )),
+                            Err(err) => report.push(format!(
+                                "could not recreate {path} from its journaled \
+                                 bytes: {err}"
+                            )),
+                        }
+                    }
+                    Err(err) => report.push(format!(
+                        "could not move {path} back from quarantine ({err}); \
+                         its bytes remain at {entry}"
+                    )),
+                }
+            }
+        }
+    }
+    if let Some(quarantine) = quarantine_rel {
+        // Best-effort: removes the directory only when empty. A
+        // preserved quarantined copy (reported above) deliberately
+        // keeps it — and the preserved bytes — in place.
+        let _ = pin.try_remove_empty_dir(quarantine);
+    }
+    report
+}
+
+/// Combine the failure that triggered a rollback with the rollback's
+/// own report of everything it could not undo. With an empty report the
+/// cause is returned unchanged; otherwise the cause is reclassified as
+/// a profile problem (or kept a usage refusal) with the un-rolled-back
+/// mutations appended.
+fn rollback_error(cause: CliError, report: Vec<String>) -> CliError {
+    if report.is_empty() {
+        return cause;
+    }
+    let message = format!(
+        "{cause}\nthe update was rolled back, but not everything could be \
+         restored:\n  - {}",
+        report.join("\n  - ")
+    );
+    match cause {
+        CliError::Usage(_) => CliError::Usage(message),
+        _ => CliError::Profile(message),
+    }
+}
+
+/// Test-only seam for the deterministic update-path unit tests in
+/// `authoring_skill_update_tests.rs`. Compiled only under `cfg(test)`, so no
+/// hook, flag, or branch reaches runtime (release or debug) binaries. The
+/// update path in `run_at` consults this seam at two points — once after
+/// the first payload write, and once immediately before the first obsolete
+/// managed file is quarantined. With no hooks installed both
+/// consultations are no-ops, so update semantics are unchanged; each hook
+/// fires at most once per run (it is taken on first use). Hooks live in a
+/// thread-local: cargo runs each `#[test]` on its own thread, so parallel
+/// tests never observe each other's hooks.
+#[cfg(test)]
+mod update_test_seam {
+    use std::cell::RefCell;
+    use std::io;
+
+    /// Hooks the update path invokes at its injection points.
+    pub(super) struct UpdateHooks {
+        /// Invoked once after the first payload file has been written and
+        /// before the next update operation; returning `Err` aborts the
+        /// update at that point, reported as an I/O error against the file
+        /// just written (the update then rolls its earlier writes back).
+        pub(super) after_first_payload_write: Option<Box<dyn FnMut() -> io::Result<()>>>,
+        /// Invoked once after the preflight and the payload writes, and
+        /// immediately before the first obsolete managed file is
+        /// quarantined; the hook edits the target tree synchronously (e.g.
+        /// via `std::fs`) to simulate a concurrent modification of an
+        /// obsolete managed file.
+        pub(super) before_obsolete_removal: Option<Box<dyn FnMut()>>,
+    }
+
+    thread_local! {
+        static HOOKS: RefCell<Option<UpdateHooks>> = const { RefCell::new(None) };
+    }
+
+    /// RAII guard returned by [`install`]; uninstalls the hooks when the
+    /// installing test finishes, panics included. Not `Send`, so it can
+    /// only be dropped on the thread whose hooks it clears.
+    pub(super) struct HookGuard {
+        _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            // `try_with`: if TLS is already tearing down there is nothing
+            // left to uninstall.
+            let _ = HOOKS.try_with(|hooks| *hooks.borrow_mut() = None);
+        }
+    }
+
+    /// Install `hooks` for the current thread until the returned guard
+    /// drops. Panics if hooks are already installed on this thread.
+    pub(super) fn install(hooks: UpdateHooks) -> HookGuard {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none(), "update test hooks already installed");
+            *slot = Some(hooks);
+        });
+        HookGuard {
+            _not_send: std::marker::PhantomData,
+        }
+    }
+
+    /// Injection point (a): fire the once-only hook installed for the first
+    /// payload write. No-op without hooks.
+    pub(super) fn after_first_payload_write() -> io::Result<()> {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(hooks) = slot.as_mut() else {
+                return Ok(());
+            };
+            match hooks.after_first_payload_write.take() {
+                Some(mut hook) => hook(),
+                None => Ok(()),
+            }
+        })
+    }
+
+    /// Injection point (b): fire the once-only hook installed for the
+    /// obsolete-removal point. No-op without hooks.
+    pub(super) fn before_obsolete_removal() {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(hooks) = slot.as_mut()
+                && let Some(mut hook) = hooks.before_obsolete_removal.take()
+            {
+                hook();
+            }
+        })
+    }
+}
+
+/// QA-owned unit tests of the update path, kept in a sibling file and
+/// compiled only under `cfg(test)`. The tests drive the production update
+/// path through `super::run_at` with hooks from `super::update_test_seam`.
+#[cfg(test)]
+#[path = "authoring_skill_update_tests.rs"]
+mod authoring_skill_update_tests;

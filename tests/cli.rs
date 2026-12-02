@@ -3238,6 +3238,98 @@ fn git_source_install_does_not_discover_invalid_shared_temp_ancestor_repository(
 }
 
 #[test]
+fn git_source_install_with_relative_tmpdir_ignores_invalid_caller_repository() {
+    let temp = TestDir::new();
+
+    let working_dir = temp.0.join("caller-repository");
+    fs::create_dir_all(&working_dir).expect("failed to create caller repository directory");
+    fs::write(working_dir.join(".git"), "gitdir: missing-gitdir\n")
+        .expect("failed to create invalid caller repository pointer");
+    let relative_tmpdir = Path::new("relative-tmp");
+    fs::create_dir(working_dir.join(relative_tmpdir))
+        .expect("failed to create relative temporary directory");
+
+    let source_root = temp.0.join("remote-source");
+    fs::create_dir_all(&source_root).expect("failed to create remote source repository");
+    write_cli_fixture_profile(&source_root);
+    run_cli_git(&source_root, &["init"]);
+    run_cli_git(
+        &source_root,
+        &["config", "user.name", "Relative TMPDIR Test"],
+    );
+    run_cli_git(
+        &source_root,
+        &["config", "user.email", "relative-tmpdir@example.invalid"],
+    );
+    run_cli_git(&source_root, &["add", "."]);
+    run_cli_git(&source_root, &["commit", "-m", "add CLI fixture profile"]);
+    run_cli_git(&source_root, &["branch", "-M", "main"]);
+
+    let bare_remote = temp.0.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_cli_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_cli_git(&source_root, &["remote", "add", "origin", bare_remote_path]);
+    run_cli_git(&source_root, &["push", "origin", "main"]);
+    run_cli_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let target = temp.0.join("agent");
+    let mut command = temp.cli_command(&working_dir);
+    command
+        .env("TMPDIR", relative_tmpdir)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{bare_remote_path}.insteadOf"),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/regression-test/cli-source.git",
+        )
+        .args([
+            "install",
+            "--profile",
+            "cli-contract-fixture",
+            "--source",
+            "github:regression-test/cli-source",
+            "--install-id",
+            "relative-tmpdir-caller-repository",
+        ])
+        .arg("--agent-dir")
+        .arg(&target);
+    temp.configure_fake_omp(&mut command, &target, true);
+
+    let output = command
+        .output()
+        .expect("failed to execute Git source install with relative TMPDIR");
+    assert!(
+        output.status.success(),
+        "Git source install discovered the unrelated caller repository when TMPDIR was relative:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(target.join("skills/fixture.md"))
+            .expect("Git source install did not write the fixture skill"),
+        b"fixture skill\n",
+        "Git source install did not use the remote fixture payload"
+    );
+    assert!(
+        !working_dir.join("regression-test").exists(),
+        "checkout was published as a stray owner directory in the caller repository"
+    );
+    assert!(
+        fs::read_dir(working_dir.join(relative_tmpdir))
+            .expect("failed to inspect relative TMPDIR")
+            .next()
+            .is_none(),
+        "Git source install left a stray checkout or temporary Git working directory in relative TMPDIR"
+    );
+}
+
+#[test]
 fn git_source_install_with_relative_xdg_state_home_publishes_under_state_root() {
     let temp = TestDir::new();
 
