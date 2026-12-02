@@ -1165,12 +1165,63 @@ mod tests {
             Err(error) => Err(error.to_string()),
         };
 
+        #[cfg(target_os = "linux")]
+        let lock_diagnostics = {
+            use std::os::unix::fs::MetadataExt;
+
+            let matching_locks = match std::fs::metadata(&lease_path).map(|metadata| metadata.ino())
+            {
+                Ok(inode) => std::fs::read_to_string("/proc/locks")
+                    .map(|locks| {
+                        locks
+                            .lines()
+                            .filter(|line| {
+                                line.split_whitespace().any(|field| {
+                                    field
+                                        .rsplit(':')
+                                        .next()
+                                        .and_then(|value| value.parse::<u64>().ok())
+                                        == Some(inode)
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_else(|error| format!("unavailable: {error}")),
+                Err(error) => format!("lease inode unavailable: {error}"),
+            };
+            let matching_fds = std::fs::read_dir("/proc/self/fd")
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter_map(|entry| {
+                            std::fs::read_link(entry.path())
+                                .ok()
+                                .filter(|target| target == &lease_path)
+                                .map(|target| {
+                                    format!(
+                                        "{} -> {}",
+                                        entry.file_name().to_string_lossy(),
+                                        target.display()
+                                    )
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_else(|error| format!("unavailable: {error}"));
+            format!("matching_proc_locks=[{matching_locks}], matching_self_fds=[{matching_fds}]")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let lock_diagnostics =
+            "proc lock-holder diagnostics unavailable on this platform".to_string();
+
         assert_eq!(
             prune_cache(&cache_root, &source, &referenced, 0).unwrap(),
             1,
             "after dropping checkout: checkout_exists={checkout_exists}, \
              marker_exists={marker_exists}, lease_exists={lease_exists}, \
-             exclusive_try_lock={exclusive_try_lock:?}"
+             exclusive_try_lock={exclusive_try_lock:?}, {lock_diagnostics}"
         );
         assert!(!checkout_dir.exists(), "unleased checkout was not pruned");
     }

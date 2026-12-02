@@ -860,7 +860,53 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                 let moved = pin.read_file(&entry).ok().flatten();
                 match moved {
                     Some(bytes) if sha256_hex(&bytes) == *expected => {
-                        let mode = pin.file_mode(&entry).ok().flatten();
+                        // The quarantined entry's mode is journaled so a
+                        // rollback that can no longer move the same inode
+                        // back can still recreate the file faithfully. A
+                        // lookup failure must never be silently treated
+                        // as an absent mode: the update aborts, the
+                        // quarantined file is moved straight back — the
+                        // same inode, so its mode is preserved — never
+                        // over a concurrently recreated original, and
+                        // every earlier mutation rolls back.
+                        // Test-only seam (`cfg(test)` only; absent from
+                        // runtime binaries): fires once immediately before
+                        // the quarantine entry's mode lookup; an injected
+                        // error aborts the update exactly like a real
+                        // lookup failure.
+                        #[cfg(test)]
+                        let mode = match update_test_seam::before_quarantined_mode_lookup() {
+                            Ok(()) => pin.file_mode(&entry),
+                            Err(err) => Err(err),
+                        };
+                        #[cfg(not(test))]
+                        let mode = pin.file_mode(&entry);
+                        let mode = match mode {
+                            Ok(mode) => mode,
+                            Err(err) => {
+                                let mut report = Vec::new();
+                                match pin.move_noreplace(&entry, &path) {
+                                    Ok(()) => {}
+                                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                                        report.push(format!(
+                                            "{path} was recreated while the update ran; \
+                                             refusing to clobber it — the quarantined copy \
+                                             remains at {entry}"
+                                        ));
+                                    }
+                                    Err(move_err) => report.push(format!(
+                                        "could not move {path} back from quarantine \
+                                         ({move_err}); its bytes remain at {entry}"
+                                    )),
+                                }
+                                report.extend(rollback_update(
+                                    &pin,
+                                    &journal,
+                                    quarantine_rel.as_deref(),
+                                ));
+                                return Err(rollback_error(io_err(&root.join(&path), err), report));
+                            }
+                        };
                         journal.push(UpdateMutation::Quarantined {
                             rel: (*rel).clone(),
                             entry,
@@ -1162,7 +1208,11 @@ enum UpdateMutation {
 /// when those bytes are still the ones this run wrote are they removed
 /// and the previous bytes (with their previous mode) published under a
 /// no-replace create; any other content is moved straight back, never
-/// over a concurrently recreated original. A quarantined file is moved
+/// over a concurrently recreated original. A rename that fails only
+/// because the quarantine destination disappeared between its creation
+/// and the rename is retried after the destination is recreated; only a
+/// source that is actually gone is reported as vanished. A quarantined
+/// file is moved
 /// back only while its original path is still free (a concurrently
 /// recreated original is preserved, with the quarantined copy left in
 /// place); when only the original's parent directory disappeared, the
@@ -1216,15 +1266,58 @@ fn rollback_update(
                     ));
                     continue;
                 }
+                // Test-only seam (`cfg(test)` only; absent from runtime
+                // binaries): fires once after the quarantine directory has
+                // been created and before the first journaled written file
+                // is renamed into it, passing the pin-root-relative
+                // quarantine path so the test can remove that empty
+                // destination directory.
+                #[cfg(test)]
+                update_test_seam::before_rollback_rename(&quarantine);
                 let entry = format!("{quarantine}/written-{index}");
                 match pin.rename(&path, &entry) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        report.push(format!(
-                            "{path} vanished after this update wrote it; \
-                             nothing to restore over"
-                        ));
-                        continue;
+                        // NotFound is ambiguous: the source may have
+                        // vanished, or only the quarantine destination
+                        // directory may have disappeared between the
+                        // makedirs above and the rename. Inspect the
+                        // source before deciding.
+                        match pin.exists(&path) {
+                            Ok(true) => {
+                                // The source is still there: recreate the
+                                // anchored quarantine destination and
+                                // retry the rename.
+                                if let Err(err) = pin
+                                    .makedirs(&quarantine, 0o700, true)
+                                    .and_then(|()| pin.rename(&path, &entry))
+                                {
+                                    report.push(format!(
+                                        "could not take {path} aside to roll \
+                                         it back: its quarantine destination \
+                                         disappeared and the retry failed \
+                                         ({err}); any bytes this update wrote \
+                                         remain at {path}"
+                                    ));
+                                    continue;
+                                }
+                            }
+                            Ok(false) => {
+                                report.push(format!(
+                                    "{path} vanished after this update wrote it; \
+                                     nothing to restore over"
+                                ));
+                                continue;
+                            }
+                            Err(err) => {
+                                report.push(format!(
+                                    "could not take {path} aside to roll it \
+                                     back ({err}) and could not re-check \
+                                     whether it still exists"
+                                ));
+                                continue;
+                            }
+                        }
                     }
                     Err(err) => {
                         report.push(format!(
@@ -1454,10 +1547,13 @@ fn rollback_error(cause: CliError, report: Vec<String>) -> CliError {
 /// Test-only seam for the deterministic update-path unit tests in
 /// `authoring_skill_update_tests.rs`. Compiled only under `cfg(test)`, so no
 /// hook, flag, or branch reaches runtime (release or debug) binaries. The
-/// update path consults this seam at four points — once after the first
+/// update path consults this seam at six points — once after the first
 /// payload write, once immediately before the first obsolete managed file
-/// is quarantined, once after the first obsolete file has been quarantined
-/// and journaled, and once inside `rollback_update` after a written file's
+/// is quarantined, once immediately before that quarantine entry's mode
+/// lookup, once after the first obsolete file has been quarantined and
+/// journaled, once inside `rollback_update` after the rollback quarantine
+/// directory has been created but before the first written file is renamed
+/// into it, and once inside `rollback_update` after a written file's
 /// current bytes have been read and matched but before its restore/remove
 /// operation. With no hooks installed every consultation is a no-op, so
 /// update semantics are unchanged; each hook fires at most once per run
@@ -1470,6 +1566,7 @@ mod update_test_seam {
     use std::io;
     /// Callback type used by the rollback-match test hook.
     pub(super) type AfterRollbackMatchHook = Box<dyn FnMut(&str) -> io::Result<()>>;
+    pub(super) type BeforeRollbackRenameHook = Box<dyn FnMut(&str)>;
 
     /// Hooks the update path invokes at its injection points.
     #[derive(Default)]
@@ -1501,6 +1598,21 @@ mod update_test_seam {
         /// a concurrent edit landing between the match and the restore;
         /// returning `Err` is reported as that file's restore failure.
         pub(super) after_rollback_match: Option<AfterRollbackMatchHook>,
+        /// Invoked once with the pin-root-relative path of the quarantine
+        /// directory rollback has just created — immediately before the
+        /// first journaled written file is renamed into it. The hook
+        /// typically removes that still-empty directory (e.g. via
+        /// `std::fs`) so the following rename fails with a
+        /// destination-parent `NotFound` while the source file still
+        /// exists.
+        pub(super) before_rollback_rename: Option<BeforeRollbackRenameHook>,
+        /// Invoked once immediately before the obsolete quarantine entry's
+        /// `file_mode` lookup, after its moved bytes have been verified.
+        /// Returning `Err` makes the update behave as if the lookup itself
+        /// had failed with that error: the update aborts, the quarantined
+        /// file is moved back by inode, and every earlier mutation rolls
+        /// back.
+        pub(super) before_quarantined_mode_lookup: Option<Box<dyn FnMut() -> io::Result<()>>>,
     }
 
     thread_local! {
@@ -1590,6 +1702,39 @@ mod update_test_seam {
             };
             match hooks.after_rollback_match.take() {
                 Some(mut hook) => hook(rel),
+                None => Ok(()),
+            }
+        })
+    }
+
+    /// Injection point (e): fire the once-only hook installed for the
+    /// point just after rollback created the quarantine directory and
+    /// before the first journaled written file is renamed into it,
+    /// passing the pin-root-relative quarantine path. No-op without
+    /// hooks.
+    pub(super) fn before_rollback_rename(quarantine: &str) {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(hooks) = slot.as_mut()
+                && let Some(mut hook) = hooks.before_rollback_rename.take()
+            {
+                hook(quarantine);
+            }
+        })
+    }
+
+    /// Injection point (f): fire the once-only hook installed immediately
+    /// before the obsolete quarantine entry's mode lookup. An `Err` is
+    /// returned to the caller as the lookup's failure. No-op without
+    /// hooks.
+    pub(super) fn before_quarantined_mode_lookup() -> io::Result<()> {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(hooks) = slot.as_mut() else {
+                return Ok(());
+            };
+            match hooks.before_quarantined_mode_lookup.take() {
+                Some(mut hook) => hook(),
                 None => Ok(()),
             }
         })

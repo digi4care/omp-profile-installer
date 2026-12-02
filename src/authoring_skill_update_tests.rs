@@ -557,3 +557,191 @@ fn update_rollback_restores_quarantined_file_when_parent_disappears() {
         "unexpected duplicate/quarantine files"
     );
 }
+#[test]
+fn update_rollback_recreates_destination_when_empty_quarantine_disappears() {
+    if !child_or_spawn("update_rollback_recreates_destination_when_empty_quarantine_disappears") {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.publish(&[
+        ("VERSION", b"1.0.0\n".as_slice()),
+        ("SKILL.md", b"old\n".as_slice()),
+        ("extra.md", b"old extra\n".as_slice()),
+    ]);
+    super::run_at(&fixture.root(), Scope::Project, false, false).expect("install v1");
+    let skill = fixture.skill();
+    let before = snapshot(&skill);
+    let before_modes = {
+        use std::os::unix::fs::PermissionsExt;
+
+        before
+            .keys()
+            .map(|path| {
+                let mode = fs::metadata(skill.join(path))
+                    .expect("read old payload mode")
+                    .permissions()
+                    .mode()
+                    & 0o7777;
+                (path.clone(), mode)
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    fixture.publish(&[
+        ("VERSION", b"2.0.0\n".as_slice()),
+        ("SKILL.md", b"new\n".as_slice()),
+        ("extra.md", b"new extra\n".as_slice()),
+    ]);
+    let quarantine_path = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let hook_path = std::sync::Arc::clone(&quarantine_path);
+    let hook_root = fixture.root();
+    let guard = install(UpdateHooks {
+        after_first_payload_write: Some(Box::new(|| {
+            Err(std::io::Error::other("injected payload write failure"))
+        })),
+        before_rollback_rename: Some(Box::new(move |rel| {
+            *hook_path.lock().expect("lock quarantine path") = Some(rel.to_owned());
+            fs::remove_dir(hook_root.join(rel))
+                .expect("remove newly-created empty quarantine directory");
+        })),
+        ..Default::default()
+    });
+    let result = super::run_at(&fixture.root(), Scope::Project, false, false);
+    drop(guard);
+    assert!(result.is_err(), "injected update must fail");
+
+    let rel = quarantine_path
+        .lock()
+        .expect("lock quarantine path")
+        .clone()
+        .expect("rollback rename hook must execute");
+    assert!(
+        rel.starts_with(".agents/skills/omp-profiles-skill/"),
+        "expected pin-root-relative quarantine path, got {rel}"
+    );
+    let actual = snapshot(&skill);
+    assert!(
+        actual == before,
+        "rollback must recreate the destination and restore the exact old bytes: {}",
+        tree_diff(&before, &actual)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let actual_modes = before_modes
+            .keys()
+            .map(|path| {
+                let mode = fs::metadata(skill.join(path))
+                    .expect("restored destination must exist")
+                    .permissions()
+                    .mode()
+                    & 0o7777;
+                (path.clone(), mode)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual_modes, before_modes, "rollback changed file modes");
+    }
+    assert_eq!(
+        actual
+            .keys()
+            .filter(|path| path.contains("quarantine") || path.contains("stray"))
+            .count(),
+        0,
+        "unexpected quarantine/stray files"
+    );
+}
+
+#[test]
+fn update_aborts_when_obsolete_quarantined_mode_lookup_fails() {
+    if !child_or_spawn("update_aborts_when_obsolete_quarantined_mode_lookup_fails") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    fixture.publish(&[
+        ("VERSION", b"1.0.0\n".as_slice()),
+        ("SKILL.md", b"old\n".as_slice()),
+        ("obsolete.sh", b"#!/bin/sh\nexit 0\n".as_slice()),
+    ]);
+    super::run_at(&fixture.root(), Scope::Project, false, false).expect("install v1");
+    let skill = fixture.skill();
+    let obsolete = skill.join("obsolete.sh");
+    let mut permissions = fs::metadata(&obsolete)
+        .expect("read obsolete file mode")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&obsolete, permissions).expect("set obsolete file mode");
+    let before = snapshot(&skill);
+    let before_modes = before
+        .keys()
+        .map(|path| {
+            let mode = fs::metadata(skill.join(path))
+                .expect("read old file mode")
+                .permissions()
+                .mode()
+                & 0o7777;
+            (path.clone(), mode)
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    fixture.publish(&[
+        ("VERSION", b"2.0.0\n".as_slice()),
+        ("SKILL.md", b"new\n".as_slice()),
+    ]);
+    let after_quarantine = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let after_quarantine_callback = std::sync::Arc::clone(&after_quarantine);
+    let guard = install(UpdateHooks {
+        before_quarantined_mode_lookup: Some(Box::new(|| {
+            Err(std::io::Error::other(
+                "injected quarantined mode lookup failure",
+            ))
+        })),
+        after_first_obsolete_quarantined: Some(Box::new(move || {
+            after_quarantine_callback.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let result = super::run_at(&fixture.root(), Scope::Project, false, false);
+    drop(guard);
+    let error = result
+        .expect_err("mode lookup failure must abort update")
+        .to_string();
+    assert!(
+        error.contains("injected quarantined mode lookup failure"),
+        "update must return the injected lookup error, got: {error}"
+    );
+    assert!(
+        !after_quarantine.load(std::sync::atomic::Ordering::SeqCst),
+        "update must not proceed to after_first_obsolete_quarantined"
+    );
+
+    let actual = snapshot(&skill);
+    assert!(
+        actual == before,
+        "aborted update must restore the exact old bytes: {}",
+        tree_diff(&before, &actual)
+    );
+    let actual_modes = before_modes
+        .keys()
+        .map(|path| {
+            let mode = fs::metadata(skill.join(path))
+                .expect("restored old file must exist")
+                .permissions()
+                .mode()
+                & 0o7777;
+            (path.clone(), mode)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(actual_modes, before_modes, "abort changed file modes");
+    assert_eq!(
+        actual
+            .keys()
+            .filter(|path| path.contains("quarantine") || path.contains("stray"))
+            .count(),
+        0,
+        "unexpected quarantine/stray files"
+    );
+}
