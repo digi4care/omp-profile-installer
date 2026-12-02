@@ -547,7 +547,8 @@ impl RootFd {
     /// chmodded to `mode` when `chmod_created`, mirroring
     /// `fsx::makedirs_private`).
     pub fn makedirs(&self, rel: &str, mode: mode_t, chmod_created: bool) -> io::Result<()> {
-        self.walk_parent(rel, Some((mode, chmod_created)))
+        let components = rel_components(rel)?;
+        self.descend(&components, Some((mode, chmod_created)))
             .map_err(io::Error::from)
             .map(|_| ())
     }

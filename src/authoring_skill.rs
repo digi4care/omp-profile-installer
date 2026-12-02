@@ -786,6 +786,22 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                     out.push(format!("unchanged {path}"));
                 }
                 _ => {
+                    // Capture the replaced file's mode before the write
+                    // so a rollback restores the previous bytes with the
+                    // previous mode (e.g. executable bits), not the
+                    // 0o600 write default.
+                    let previous_mode = match target_files.get(rel) {
+                        Some(_) => match pin.file_mode(&path) {
+                            Ok(mode) => mode,
+                            Err(err) => {
+                                return Err(rollback_error(
+                                    io_err(&root.join(&path), err),
+                                    rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                                ));
+                            }
+                        },
+                        None => None,
+                    };
                     if let Err(err) = pin.write_atomic(&path, bytes, None) {
                         return Err(rollback_error(
                             io_err(&root.join(&path), err),
@@ -795,6 +811,7 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                     journal.push(UpdateMutation::Written {
                         rel: rel.clone(),
                         previous: target_files.get(rel).cloned(),
+                        previous_mode,
                         written: bytes.clone(),
                     });
                     written += 1;
@@ -843,13 +860,29 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                 let moved = pin.read_file(&entry).ok().flatten();
                 match moved {
                     Some(bytes) if sha256_hex(&bytes) == *expected => {
+                        let mode = pin.file_mode(&entry).ok().flatten();
                         journal.push(UpdateMutation::Quarantined {
                             rel: (*rel).clone(),
                             entry,
                             bytes,
+                            mode,
                         });
                         removed += 1;
                         out.push(format!("removed {path}"));
+                        // Test-only seam (`cfg(test)` only; absent from
+                        // runtime binaries): fires once after the first
+                        // obsolete file has been renamed into the
+                        // quarantine, re-read, verified against its
+                        // recorded hash, and journaled; an error aborts
+                        // the update here and rolls every journaled
+                        // mutation back.
+                        #[cfg(test)]
+                        if let Err(err) = update_test_seam::after_first_obsolete_quarantined() {
+                            return Err(rollback_error(
+                                io_err(&root.join(&path), err),
+                                rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                            ));
+                        }
                     }
                     moved => {
                         // The moved bytes no longer match the recorded
@@ -913,7 +946,18 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
         }
 
         // Phase 3: the manifest, last of the tree mutations so it never
-        // describes files that are not on disk yet.
+        // describes files that are not on disk yet. The replaced
+        // manifest's mode is journaled too, so a rollback restores its
+        // bytes with their mode (see phase 1).
+        let previous_mode = match pin.file_mode(&manifest_rel) {
+            Ok(mode) => mode,
+            Err(err) => {
+                return Err(rollback_error(
+                    io_err(&root.join(&manifest_rel), err),
+                    rollback_update(&pin, &journal, quarantine_rel.as_deref()),
+                ));
+            }
+        };
         if let Err(err) = pin.write_atomic(&manifest_rel, &manifest, None) {
             return Err(rollback_error(
                 io_err(&root.join(&manifest_rel), err),
@@ -923,6 +967,7 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
         journal.push(UpdateMutation::Written {
             rel: MANIFEST_FILE.to_string(),
             previous: Some(installed_manifest),
+            previous_mode,
             written: manifest.clone(),
         });
         out.push(format!("wrote {manifest_rel}"));
@@ -1079,77 +1124,210 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
 }
 
 /// One mutation an update applied to the target tree, journaled so a
-/// later failure can undo it. The journal carries the bytes each
-/// mutation needs to be undone: rollback must not depend on the
-/// quarantine directory or on re-reading a file a failed cleanup may
-/// already have deleted.
+/// later failure can undo it. The journal carries the bytes (and, for
+/// written files, the mode) each mutation needs to be undone: rollback
+/// must not depend on the quarantine directory or on re-reading a file
+/// a failed cleanup may already have deleted.
 enum UpdateMutation {
     /// `write_atomic` replaced (or created) the payload-relative file
     /// `rel`. `previous` holds the bytes it replaced (`None` when the
-    /// file was absent); `written` holds the bytes this run wrote.
+    /// file was absent) and `previous_mode` their permission bits, so
+    /// rollback restores both; `written` holds the bytes this run wrote.
     Written {
         rel: String,
         previous: Option<Vec<u8>>,
+        previous_mode: Option<u32>,
         written: Vec<u8>,
     },
     /// The obsolete managed file at payload-relative `rel` was renamed
     /// into the quarantine entry `entry` (a full
     /// `{SKILL_DIR}/{QUARANTINE_PREFIX}…` path) after its moved bytes
     /// verified against the recorded hash; `bytes` are those verified
-    /// bytes.
+    /// bytes and `mode` their permission bits at quarantine time, so a
+    /// rollback that can no longer move the same inode back can still
+    /// recreate the file faithfully.
     Quarantined {
         rel: String,
         entry: String,
         bytes: Vec<u8>,
+        mode: Option<u32>,
     },
 }
 
 /// Undo every journaled mutation in reverse order after a mid-update
 /// failure, then best-effort remove the quarantine directory. The
 /// rollback never clobbers a change made after this run's own mutation:
-/// a written file is restored only while its current bytes are still
-/// the ones this run wrote, and a quarantined file is moved back only
-/// while its original path is still free (a concurrently recreated
-/// original is preserved, with the quarantined copy left in place).
-/// Returns one report line per mutation that could not be fully undone.
+/// a written file is first renamed into the quarantine — atomically
+/// pinning the exact bytes the restore decision applies to — and only
+/// when those bytes are still the ones this run wrote are they removed
+/// and the previous bytes (with their previous mode) published under a
+/// no-replace create; any other content is moved straight back, never
+/// over a concurrently recreated original. A quarantined file is moved
+/// back only while its original path is still free (a concurrently
+/// recreated original is preserved, with the quarantined copy left in
+/// place); when only the original's parent directory disappeared, the
+/// parent is recreated and the move retried so the same inode returns,
+/// and when the quarantined copy itself vanished, the file is recreated
+/// from the journaled verified bytes and mode under a no-replace write.
+/// Returns one report line per mutation that could not be fully
+/// undone.
 fn rollback_update(
     pin: &RootFd,
     journal: &[UpdateMutation],
     quarantine_rel: Option<&str>,
 ) -> Vec<String> {
     let mut report = Vec::new();
-    for mutation in journal.iter().rev() {
+    // Written-file rollback needs an anchored quarantine to take files
+    // aside into; the update's own is reused when it exists, otherwise
+    // a rollback-dedicated one is created on first need and removed
+    // again below.
+    let mut owned_quarantine: Option<String> = None;
+    for (index, mutation) in journal.iter().rev().enumerate() {
         match mutation {
             UpdateMutation::Written {
                 rel,
                 previous,
+                previous_mode,
                 written,
             } => {
                 let path = format!("{SKILL_DIR}/{rel}");
-                match pin.read_file(&path) {
-                    Ok(Some(current)) if &current == written => {
-                        let undone = match previous {
-                            Some(bytes) => pin.write_atomic(&path, bytes, None),
-                            None => pin.remove_file(&path),
-                        };
-                        if let Err(err) = undone {
+                let quarantine = match quarantine_rel {
+                    Some(quarantine) => quarantine.to_string(),
+                    None => match &owned_quarantine {
+                        Some(quarantine) => quarantine.clone(),
+                        None => {
+                            let nonce = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|elapsed| elapsed.as_nanos())
+                                .unwrap_or(0);
+                            let quarantine = format!(
+                                "{SKILL_DIR}/{QUARANTINE_PREFIX}rollback-{}-{nonce}",
+                                std::process::id()
+                            );
+                            owned_quarantine = Some(quarantine.clone());
+                            quarantine
+                        }
+                    },
+                };
+                if let Err(err) = pin.makedirs(&quarantine, 0o700, true) {
+                    report.push(format!(
+                        "could not restore {path}: no quarantine directory \
+                         to take it aside into ({err})"
+                    ));
+                    continue;
+                }
+                let entry = format!("{quarantine}/written-{index}");
+                match pin.rename(&path, &entry) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        report.push(format!(
+                            "{path} vanished after this update wrote it; \
+                             nothing to restore over"
+                        ));
+                        continue;
+                    }
+                    Err(err) => {
+                        report.push(format!(
+                            "could not take {path} aside to roll it back: {err}"
+                        ));
+                        continue;
+                    }
+                }
+                match pin.read_file(&entry) {
+                    Ok(Some(taken)) if &taken == written => {
+                        // The taken bytes are the ones this run wrote, so
+                        // removing them and restoring the previous bytes
+                        // with their previous mode cannot clobber anyone
+                        // else's edit: a file recreated at the now-free
+                        // path is never replaced (the no-replace create
+                        // fails instead).
+                        // Test-only seam (`cfg(test)` only; absent from
+                        // runtime binaries): fires once after the taken
+                        // bytes matched the bytes this run wrote and
+                        // before the restore/remove below; an error is
+                        // reported as this file's restore failure.
+                        #[cfg(test)]
+                        if let Err(err) = update_test_seam::after_rollback_match(rel) {
+                            // Put the taken bytes back when the path is
+                            // still free, mirroring the pre-quarantine
+                            // behavior of leaving the written file in
+                            // place on a restore failure.
+                            let _ = pin.move_noreplace(&entry, &path);
                             report.push(format!("could not restore {path}: {err}"));
+                            continue;
+                        }
+                        let undone = match previous {
+                            Some(bytes) => pin.write_exclusive(&path, bytes, *previous_mode),
+                            None => Ok(true),
+                        };
+                        match undone {
+                            Ok(true) => {
+                                if let Err(err) = pin.remove_file(&entry) {
+                                    report.push(format!(
+                                        "could not remove the quarantined copy of \
+                                         {path} at {entry}: {err}"
+                                    ));
+                                }
+                            }
+                            Ok(false) => report.push(format!(
+                                "{path} was recreated while the update ran; \
+                                 refusing to clobber it — the bytes this \
+                                 update wrote remain quarantined at {entry}"
+                            )),
+                            Err(err) => {
+                                report.push(format!("could not restore {path}: {err}"));
+                            }
                         }
                     }
-                    Ok(Some(_)) => report.push(format!(
-                        "{path} changed again after this update wrote it; \
-                         leaving the newer content in place"
-                    )),
-                    Ok(None) => report.push(format!(
-                        "{path} vanished after this update wrote it; \
-                         nothing to restore over"
-                    )),
+                    Ok(Some(_)) => {
+                        // The taken bytes are not the ones this run
+                        // wrote: the file changed again after the write.
+                        // Move it straight back — never over a
+                        // concurrently recreated original.
+                        match pin.move_noreplace(&entry, &path) {
+                            Ok(()) => report.push(format!(
+                                "{path} changed again after this update wrote it; \
+                                 leaving the newer content in place"
+                            )),
+                            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                                report.push(format!(
+                                    "{path} was recreated while the update ran; \
+                                     refusing to clobber it — the newer bytes \
+                                     remain quarantined at {entry}"
+                                ));
+                            }
+                            Err(err) => report.push(format!(
+                                "could not move {path} back from quarantine ({err}); \
+                                 its newer bytes remain at {entry}"
+                            )),
+                        }
+                    }
+                    Ok(None) => {
+                        report.push(format!(
+                            "could not restore {path}: its quarantined copy at \
+                             {entry} vanished while the update ran"
+                        ));
+                    }
                     Err(err) => {
-                        report.push(format!("could not re-read {path} to roll it back: {err}"));
+                        // The taken bytes could not be verified: put the
+                        // file back rather than leave its path empty.
+                        match pin.move_noreplace(&entry, &path) {
+                            Ok(()) => report
+                                .push(format!("could not re-read {path} to roll it back: {err}")),
+                            Err(move_err) => report.push(format!(
+                                "could not re-read {path} to roll it back ({err}) \
+                                 and could not move it back from {entry} ({move_err})"
+                            )),
+                        }
                     }
                 }
             }
-            UpdateMutation::Quarantined { rel, entry, bytes } => {
+            UpdateMutation::Quarantined {
+                rel,
+                entry,
+                bytes,
+                mode,
+            } => {
                 let path = format!("{SKILL_DIR}/{rel}");
                 match pin.move_noreplace(entry, &path) {
                     Ok(()) => {}
@@ -1160,21 +1338,74 @@ fn rollback_update(
                         ));
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        // The quarantined copy is gone (a failed cleanup
-                        // deleted it before the rollback ran): recreate
-                        // the file from the journaled verified bytes,
-                        // still without replacing a concurrently
-                        // recreated original.
-                        match pin.write_exclusive(&path, bytes, None) {
-                            Ok(true) => {}
-                            Ok(false) => report.push(format!(
-                                "{path} was recreated while the update ran; \
-                                 refusing to clobber it — its verified bytes \
-                                 could not be restored"
-                            )),
+                        // NotFound is ambiguous: either the quarantined
+                        // copy vanished (a failed cleanup deleted it) or
+                        // only the original's parent directory is gone.
+                        // Inspect the source before deciding.
+                        match pin.read_file(entry) {
+                            Ok(Some(moved)) if &moved == bytes => {
+                                // The verified copy is still there: the
+                                // original's parent must have
+                                // disappeared. Recreate it and retry the
+                                // no-replace move, so the same inode —
+                                // with its mode — returns and no
+                                // duplicate quarantine entry remains.
+                                let parent = path
+                                    .rsplit_once('/')
+                                    .map(|(parent, _)| parent)
+                                    .unwrap_or_default();
+                                let restored = pin
+                                    .makedirs(parent, 0o777, false)
+                                    .and_then(|()| pin.move_noreplace(entry, &path));
+                                match restored {
+                                    Ok(()) => {}
+                                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                                        report.push(format!(
+                                            "{path} was recreated while the update \
+                                             ran; refusing to clobber it — the \
+                                             quarantined copy remains at {entry}"
+                                        ));
+                                    }
+                                    Err(err) => report.push(format!(
+                                        "could not move {path} back from quarantine \
+                                         ({err}); its bytes remain at {entry}"
+                                    )),
+                                }
+                            }
+                            Ok(Some(_)) => {
+                                // The quarantined copy no longer holds
+                                // the verified bytes: leave it in place
+                                // rather than restore unverified
+                                // content.
+                                report.push(format!(
+                                    "could not restore {path}: the quarantined copy \
+                                     at {entry} no longer matches the bytes \
+                                     verified during the update; it was left in \
+                                     place"
+                                ));
+                            }
+                            Ok(None) => {
+                                // The quarantined copy is gone: recreate
+                                // the file from the journaled verified
+                                // bytes and mode, still without
+                                // replacing a concurrently recreated
+                                // original.
+                                match pin.write_exclusive(&path, bytes, *mode) {
+                                    Ok(true) => {}
+                                    Ok(false) => report.push(format!(
+                                        "{path} was recreated while the update ran; \
+                                         refusing to clobber it — its verified \
+                                         bytes could not be restored"
+                                    )),
+                                    Err(err) => report.push(format!(
+                                        "could not recreate {path} from its \
+                                         journaled bytes: {err}"
+                                    )),
+                                }
+                            }
                             Err(err) => report.push(format!(
-                                "could not recreate {path} from its journaled \
-                                 bytes: {err}"
+                                "could not re-check the quarantined copy at \
+                                 {entry} ({err}); {path} was not restored"
                             )),
                         }
                     }
@@ -1191,6 +1422,11 @@ fn rollback_update(
         // preserved quarantined copy (reported above) deliberately
         // keeps it — and the preserved bytes — in place.
         let _ = pin.try_remove_empty_dir(quarantine);
+    }
+    if let Some(quarantine) = owned_quarantine {
+        // Same best-effort cleanup for the rollback-dedicated
+        // quarantine: kept only when a preserved copy remains inside.
+        let _ = pin.try_remove_empty_dir(&quarantine);
     }
     report
 }
@@ -1218,19 +1454,25 @@ fn rollback_error(cause: CliError, report: Vec<String>) -> CliError {
 /// Test-only seam for the deterministic update-path unit tests in
 /// `authoring_skill_update_tests.rs`. Compiled only under `cfg(test)`, so no
 /// hook, flag, or branch reaches runtime (release or debug) binaries. The
-/// update path in `run_at` consults this seam at two points — once after
-/// the first payload write, and once immediately before the first obsolete
-/// managed file is quarantined. With no hooks installed both
-/// consultations are no-ops, so update semantics are unchanged; each hook
-/// fires at most once per run (it is taken on first use). Hooks live in a
-/// thread-local: cargo runs each `#[test]` on its own thread, so parallel
-/// tests never observe each other's hooks.
+/// update path consults this seam at four points — once after the first
+/// payload write, once immediately before the first obsolete managed file
+/// is quarantined, once after the first obsolete file has been quarantined
+/// and journaled, and once inside `rollback_update` after a written file's
+/// current bytes have been read and matched but before its restore/remove
+/// operation. With no hooks installed every consultation is a no-op, so
+/// update semantics are unchanged; each hook fires at most once per run
+/// (it is taken on first use). Hooks live in a thread-local: cargo runs
+/// each `#[test]` on its own thread, so parallel tests never observe each
+/// other's hooks.
 #[cfg(test)]
 mod update_test_seam {
     use std::cell::RefCell;
     use std::io;
+    /// Callback type used by the rollback-match test hook.
+    pub(super) type AfterRollbackMatchHook = Box<dyn FnMut(&str) -> io::Result<()>>;
 
     /// Hooks the update path invokes at its injection points.
+    #[derive(Default)]
     pub(super) struct UpdateHooks {
         /// Invoked once after the first payload file has been written and
         /// before the next update operation; returning `Err` aborts the
@@ -1243,6 +1485,22 @@ mod update_test_seam {
         /// via `std::fs`) to simulate a concurrent modification of an
         /// obsolete managed file.
         pub(super) before_obsolete_removal: Option<Box<dyn FnMut()>>,
+        /// Invoked once after the first obsolete managed file has been
+        /// renamed into the quarantine, re-read, verified against its
+        /// recorded hash, and journaled. The hook may edit the target tree
+        /// synchronously (e.g. remove the quarantined file's original
+        /// parent directory via `std::fs`) and/or return `Err` to inject a
+        /// later failure: the update then aborts and rolls back, with the
+        /// error reported against the quarantined file's original path.
+        pub(super) after_first_obsolete_quarantined: Option<Box<dyn FnMut() -> io::Result<()>>>,
+        /// Invoked once with the payload-relative path of a journaled
+        /// written file whose current bytes rollback has just read and
+        /// matched against the bytes this run wrote — immediately before
+        /// rollback restores or removes that file. The hook may
+        /// synchronously replace the file (e.g. via `std::fs`) to simulate
+        /// a concurrent edit landing between the match and the restore;
+        /// returning `Err` is reported as that file's restore failure.
+        pub(super) after_rollback_match: Option<AfterRollbackMatchHook>,
     }
 
     thread_local! {
@@ -1301,6 +1559,38 @@ mod update_test_seam {
                 && let Some(mut hook) = hooks.before_obsolete_removal.take()
             {
                 hook();
+            }
+        })
+    }
+
+    /// Injection point (c): fire the once-only hook installed for the
+    /// point just after the first obsolete managed file has been
+    /// quarantined, verified, and journaled. No-op without hooks.
+    pub(super) fn after_first_obsolete_quarantined() -> io::Result<()> {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(hooks) = slot.as_mut() else {
+                return Ok(());
+            };
+            match hooks.after_first_obsolete_quarantined.take() {
+                Some(mut hook) => hook(),
+                None => Ok(()),
+            }
+        })
+    }
+
+    /// Injection point (d): fire the once-only hook installed for the
+    /// rollback match point, passing the payload-relative path of the
+    /// written file about to be restored or removed. No-op without hooks.
+    pub(super) fn after_rollback_match(rel: &str) -> io::Result<()> {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(hooks) = slot.as_mut() else {
+                return Ok(());
+            };
+            match hooks.after_rollback_match.take() {
+                Some(mut hook) => hook(rel),
+                None => Ok(()),
             }
         })
     }
