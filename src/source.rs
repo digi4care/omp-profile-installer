@@ -235,12 +235,11 @@ fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
         }
         let mut rest = args.iter();
         while let Some(arg) = rest.next() {
-            if *arg == "-C" {
-                if let Some(target) = rest.next() {
-                    if let Some(parent) = Path::new(target).parent() {
-                        ceilings.push(parent.to_path_buf());
-                    }
-                }
+            if *arg == "-C"
+                && let Some(target) = rest.next()
+                && let Some(parent) = Path::new(target).parent()
+            {
+                ceilings.push(parent.to_path_buf());
             }
         }
         let ceilings = std::env::join_paths(&ceilings).map_err(|err| {

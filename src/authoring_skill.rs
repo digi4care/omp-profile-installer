@@ -467,13 +467,13 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
     let dir_kind = pin
         .kind(SKILL_DIR)
         .map_err(|err| io_err(&target_dir, err))?;
-    if let Some(kind) = dir_kind {
-        if kind != EntryKind::Directory {
-            return Err(CliError::Usage(format!(
-                "refusing to install the authoring skill: {SKILL_DIR} already \
-                 exists and is not a real directory; refusing to replace it"
-            )));
-        }
+    if let Some(kind) = dir_kind
+        && kind != EntryKind::Directory
+    {
+        return Err(CliError::Usage(format!(
+            "refusing to install the authoring skill: {SKILL_DIR} already \
+             exists and is not a real directory; refusing to replace it"
+        )));
     }
 
     // A manifest marks a managed install. Anything other than a regular
@@ -669,13 +669,13 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
             if installed.files.contains_key(rel) {
                 continue;
             }
-            if let Some(existing) = target_files.get(rel) {
-                if existing != bytes {
-                    refusals.push(format!(
-                        "{SKILL_DIR}/{rel} is not managed by the installer and \
-                         differs from the new payload; refusing to overwrite it"
-                    ));
-                }
+            if let Some(existing) = target_files.get(rel)
+                && existing != bytes
+            {
+                refusals.push(format!(
+                    "{SKILL_DIR}/{rel} is not managed by the installer and \
+                     differs from the new payload; refusing to overwrite it"
+                ));
             }
         }
         if !refusals.is_empty() {
