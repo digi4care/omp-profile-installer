@@ -12,23 +12,27 @@ All notable changes to this project are documented here.
   taken from the payload's `VERSION` file; no `--source`/`--profile`
   required — into `.agents/skills/` at the current Git repository root or
   under `$HOME/.agents/skills/`. The install fails
-  closed on symlinks and conflicting existing files, never overwrites
-  existing content, treats a byte-identical payload as a verified no-op,
-  updates a managed install in place only when every managed file still
-  matches the recorded manifest (removing obsolete managed files only after
-  verifying they are unchanged and preserving unrelated files), refuses
-  local drift, symlinks, and downgrades with the target tree untouched, and
-  honors `--dry-run` and `--json`.
+  closed on symlinks and conflicting existing files. A fresh install never
+  overwrites conflicting pre-existing content. An equal-`VERSION` payload is
+  a verified no-op (same-version payload drift is refused). A managed install
+  updates in place only when its `VERSION` is newer and every managed file
+  still matches the recorded manifest (removing obsolete managed files
+  only after verifying they are unchanged and preserving unrelated files),
+  refuses local drift, symlinks, and downgrades with the target tree
+  untouched, and honors `--dry-run` and `--json`.
 
 ### Fixed
 
 - Clarify in the installer guide how fresh-install collision protection
   differs from managed updates: a fresh install refuses any pre-existing
   file it does not own — even a byte-identical one — before any mutation,
-  while `update` reconciles only manifest-managed files, replacing files
-  still matching the recorded digest, preserving local edits and deletions,
-  deleting obsolete managed files only when unmodified, and refusing
-  downgrades.
+  with the single exception of a byte-identical file reached through a
+  supported main→profile link, which is adopted as pre-existing rather
+  than refused, while `update` reconciles only manifest-managed files,
+  replacing files still matching the recorded digest, preserving local
+  edits and deletions, deleting obsolete managed files only when
+  unmodified (adopted pre-existing files are released rather than
+  deleted), and refusing downgrades.
 
 ## [0.5.2] - 2026-12-01
 

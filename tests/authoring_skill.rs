@@ -9,6 +9,14 @@ use std::os::unix::fs::symlink;
 
 struct TestDir(PathBuf);
 
+fn remove_inherited_git_environment(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+}
+
 impl TestDir {
     fn new() -> Self {
         Self::with_payload(source_payload())
@@ -34,6 +42,8 @@ impl TestDir {
             .to_str()
             .expect("temporary bare remote path is not UTF-8");
         let mut command = Command::new(env!("CARGO_BIN_EXE_omp-profile"));
+        remove_inherited_git_environment(&mut command);
+
         command
             .current_dir(cwd)
             .env_remove("OMP_HOME")
@@ -41,6 +51,8 @@ impl TestDir {
             .env("HOME", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("xdg-config"))
             .env("XDG_STATE_HOME", self.0.join("state"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd))
             .env("GIT_CONFIG_COUNT", "1")
             .env(
                 "GIT_CONFIG_KEY_0",
@@ -208,17 +220,211 @@ fn create_worktree_git_file(temp: &TestDir, project: &Path) {
     .expect("failed to create worktree .git file");
 }
 fn run_git(cwd: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let empty_config = cwd.join(".omp-profile-empty-gitconfig");
+    fs::write(&empty_config, []).expect("failed to create isolated Git config");
+
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_SYSTEM", &empty_config)
+        .env("GIT_CONFIG_GLOBAL", &empty_config)
+        .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd))
         .current_dir(cwd)
-        .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to execute git {}: {error}", args.join(" ")));
+        .args(["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"])
+        .args(args);
+    for key in ["PATH", "SystemRoot", "WINDIR", "TMP", "TEMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+
+    let result = command.output();
+    fs::remove_file(&empty_config).expect("failed to remove isolated Git config");
+    let output =
+        result.unwrap_or_else(|error| panic!("failed to execute git {}: {error}", args.join(" ")));
     assert!(
         output.status.success(),
         "git {} failed:\nstdout:\n{}\nstderr:\n{}",
         args.join(" "),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn managed_update_refuses_empty_directory_at_new_payload_file_path_in_normal_and_dry_run() {
+    let mut violations = Vec::new();
+    for dry_run in [false, true] {
+        let initial_payload = skill_payload("1.0.0", "# Managed empty-directory fixture\n");
+        let temp = TestDir::with_payload(initial_payload.clone());
+        let project = temp.0.join("project");
+        fs::create_dir_all(&project).expect("failed to create isolated project");
+        run_git(&project, &["init"]);
+
+        let initial_output = install_authoring_skill(&temp, &project, "project", false);
+        assert!(
+            initial_output.status.success(),
+            "initial empty-directory fixture install failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&initial_output.stdout),
+            String::from_utf8_lossy(&initial_output.stderr)
+        );
+        let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+        let new_path = PathBuf::from("new-payload-file.txt");
+        let updated_payload = BTreeMap::from([
+            (PathBuf::from("VERSION"), b"1.1.0\n".to_vec()),
+            (
+                PathBuf::from("SKILL.md"),
+                b"# Managed empty-directory fixture, updated\n".to_vec(),
+            ),
+            (new_path.clone(), b"new payload file\n".to_vec()),
+        ]);
+        fs::create_dir(installed_skill.join(&new_path))
+            .expect("failed to create empty directory at new payload path");
+        publish_remote_skill_payload(&temp, &updated_payload);
+        let before = snapshot_tree(&temp.0);
+
+        let output = install_authoring_skill(&temp, &project, "project", dry_run);
+        let diagnostic = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mode = if dry_run { "dry-run" } else { "normal update" };
+        if output.status.success() {
+            violations.push(format!(
+                "{mode} unexpectedly accepted the empty directory at new-payload-file.txt:\n{diagnostic}"
+            ));
+        }
+        if !diagnostic.contains("new-payload-file.txt") {
+            violations.push(format!(
+                "{mode} refusal did not identify new-payload-file.txt:\n{diagnostic}"
+            ));
+        }
+        if snapshot_tree(&temp.0) != before {
+            violations.push(format!(
+                "{mode} refusal changed the managed tree or other fixture data"
+            ));
+        }
+        if !installed_skill.join(&new_path).is_dir() {
+            violations.push(format!(
+                "{mode} refusal changed the empty directory at new-payload-file.txt"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn fresh_install_rejects_payload_child_beneath_reserved_manifest_before_writes() {
+    let manifest_path = ".omp-profile-installer.json";
+    let payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Reserved manifest path fixture\n".to_vec(),
+        ),
+        (
+            PathBuf::from(format!("{manifest_path}/child")),
+            b"reserved child payload\n".to_vec(),
+        ),
+    ]);
+    let temp = TestDir::with_payload(payload);
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    create_git_directory(&project);
+    let before = snapshot_tree(&temp.0);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "fresh install unexpectedly accepted payload beneath reserved manifest path:\n{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(manifest_path),
+        "reserved manifest path refusal did not identify {manifest_path}:\n{diagnostic}"
+    );
+    assert!(
+        !project.join(".agents/skills/omp-profiles-skill").exists(),
+        "fresh install wrote a skill directory before refusing reserved manifest child"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "reserved manifest child refusal changed filesystem data"
+    );
+}
+
+#[test]
+fn refuses_to_adopt_unmanaged_skill_directory_with_matching_payload_subset() {
+    let payload = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Unmanaged subset fixture\n".to_vec(),
+        ),
+        (
+            PathBuf::from("extra.md"),
+            b"additional payload file\n".to_vec(),
+        ),
+    ]);
+    let temp = TestDir::with_payload(payload.clone());
+    let project = temp.0.join("project");
+    fs::create_dir_all(&project).expect("failed to create isolated project");
+    create_git_directory(&project);
+
+    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let existing_files = BTreeMap::from([
+        (
+            PathBuf::from("VERSION"),
+            payload[Path::new("VERSION")].clone(),
+        ),
+        (
+            PathBuf::from("SKILL.md"),
+            payload[Path::new("SKILL.md")].clone(),
+        ),
+    ]);
+    for (relative, bytes) in &existing_files {
+        let path = installed_skill.join(relative);
+        fs::create_dir_all(path.parent().expect("existing skill file has no parent"))
+            .expect("failed to create unmanaged skill directory");
+        fs::write(path, bytes).expect("failed to write unmanaged skill file");
+    }
+    assert_ne!(
+        existing_files, payload,
+        "unmanaged fixture must contain only a proper subset of the payload"
+    );
+    assert_eq!(
+        collect_files(&installed_skill),
+        existing_files,
+        "unmanaged fixture files must match the corresponding payload bytes"
+    );
+    let before = snapshot_tree(&temp.0);
+
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "installer unexpectedly adopted an unmanaged skill directory containing a matching payload subset:\n{diagnostic}"
+    );
+    assert_eq!(
+        collect_files(&installed_skill),
+        existing_files,
+        "refusing unmanaged skill adoption changed its existing files"
+    );
+    assert_eq!(
+        snapshot_tree(&temp.0),
+        before,
+        "refusing unmanaged skill adoption changed filesystem data"
     );
 }
 

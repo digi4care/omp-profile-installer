@@ -3236,3 +3236,114 @@ fn git_source_install_does_not_discover_invalid_shared_temp_ancestor_repository(
         "Git source install did not use the remote fixture payload"
     );
 }
+
+#[test]
+fn git_source_install_with_relative_xdg_state_home_publishes_under_state_root() {
+    let temp = TestDir::new();
+
+    let working_dir = temp.0.join("work");
+    fs::create_dir(&working_dir).expect("failed to create isolated command working directory");
+
+    let source_root = temp.0.join("remote-source");
+    fs::create_dir_all(&source_root).expect("failed to create remote source repository");
+    write_cli_fixture_profile(&source_root);
+    run_cli_git(&source_root, &["init"]);
+    run_cli_git(
+        &source_root,
+        &["config", "user.name", "Relative Cache Root Test"],
+    );
+    run_cli_git(
+        &source_root,
+        &[
+            "config",
+            "user.email",
+            "relative-cache-root@example.invalid",
+        ],
+    );
+    run_cli_git(&source_root, &["add", "."]);
+    run_cli_git(&source_root, &["commit", "-m", "add CLI fixture profile"]);
+    run_cli_git(&source_root, &["branch", "-M", "main"]);
+    let commit = {
+        let output = Command::new("git")
+            .current_dir(&source_root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("failed to read fixture source revision");
+        assert!(
+            output.status.success(),
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+
+    let bare_remote = temp.0.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_cli_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_cli_git(&source_root, &["remote", "add", "origin", bare_remote_path]);
+    run_cli_git(&source_root, &["push", "origin", "main"]);
+    run_cli_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let relative_state_home = Path::new("relative-state-home");
+    let expected_checkout = working_dir
+        .join(relative_state_home)
+        .join("omp-profile/sources/regression-test/cli-source")
+        .join(&commit);
+    let target = temp.0.join("agent");
+    let mut command = temp.cli_command(&working_dir);
+    command
+        .env("XDG_STATE_HOME", relative_state_home)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{bare_remote_path}.insteadOf"),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/regression-test/cli-source.git",
+        )
+        .args([
+            "install",
+            "--profile",
+            "cli-contract-fixture",
+            "--source",
+            "github:regression-test/cli-source",
+            "--install-id",
+            "relative-cache-root",
+        ])
+        .arg("--agent-dir")
+        .arg(&target);
+    temp.configure_fake_omp(&mut command, &target, true);
+
+    let output = command
+        .output()
+        .expect("failed to execute Git source install with relative state home");
+    assert!(
+        output.status.success(),
+        "Git source install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(expected_checkout.join(".omp-topology-checkout"))
+            .expect("expected cache checkout marker was not published"),
+        commit.as_bytes(),
+        "checkout marker was not published at the relative XDG state home"
+    );
+    assert_eq!(
+        fs::read(expected_checkout.join("profiles/cli-contract-fixture/agent/skills/fixture.md"))
+            .expect("cached checkout did not contain the fixture payload"),
+        b"fixture skill\n"
+    );
+    assert!(
+        !working_dir.join("regression-test").exists(),
+        "checkout was published as a stray owner directory in the command cwd"
+    );
+    assert!(
+        !working_dir.join(&commit).exists(),
+        "checkout was published as a stray commit directory in the command cwd"
+    );
+}

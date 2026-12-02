@@ -237,6 +237,15 @@ fn read_payload(snapshot: &Path) -> Result<Payload, CliError> {
             "the pinned snapshot of '{SKILL_SOURCE}' has an empty '{SKILL_DIR}' payload"
         )));
     }
+    // The installer's manifest path is reserved: the exact name is
+    // dropped by the caller, and no payload file may live beneath it.
+    let reserved = format!("{MANIFEST_FILE}/");
+    if let Some((rel, _)) = files.iter().find(|(rel, _)| rel.starts_with(&reserved)) {
+        return Err(CliError::Profile(format!(
+            "refusing the remote skill payload: '{rel}' lies beneath the \
+             reserved '{MANIFEST_FILE}' manifest path"
+        )));
+    }
     let version_bytes = files
         .iter()
         .find(|(rel, _)| rel == "VERSION")
@@ -611,10 +620,12 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
                 }
             }
             let dir_prefix = format!("{rel}/");
+            let mut has_descendants = false;
             for existing in target_files.range(dir_prefix.clone()..) {
                 if !existing.0.starts_with(&dir_prefix) {
                     break;
                 }
+                has_descendants = true;
                 refusals.push(format!(
                     "{SKILL_DIR}/{rel} in the new payload would replace the \
                      installed directory {SKILL_DIR}/{rel} (containing \
@@ -622,6 +633,23 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
                      directory into a file during an update",
                     existing.0
                 ));
+            }
+            if !has_descendants {
+                // An empty directory holds no files, so the installed-tree
+                // scans above cannot see it; probe the anchored entry kind
+                // directly so a payload file can never replace one.
+                let path = format!("{SKILL_DIR}/{rel}");
+                if let Some(EntryKind::Directory) = pin
+                    .kind(&path)
+                    .map_err(|err| io_err(&root.join(&path), err))?
+                {
+                    refusals.push(format!(
+                        "{SKILL_DIR}/{rel} in the new payload would replace \
+                         the installed empty directory {SKILL_DIR}/{rel} with \
+                         a file; refusing to change a directory into a file \
+                         during an update"
+                    ));
+                }
             }
         }
         for (rel, expected) in &installed.files {
@@ -743,6 +771,26 @@ pub(crate) fn run(scope: Scope, dry_run: bool, json: bool) -> Result<i32, CliErr
                  them or the directory to install",
                 target_dir.display(),
                 extras.join(", ")
+            )));
+        }
+        // Adoption requires the complete regular-file set to be
+        // byte-identical to the payload: a missing or differing payload
+        // file means the directory is not this installer's output.
+        let mut mismatched: Vec<String> = Vec::new();
+        for (rel, bytes) in &files {
+            match target_files.get(rel) {
+                Some(existing) if existing == bytes => {}
+                Some(_) => mismatched.push(format!("{rel} differs from the payload")),
+                None => mismatched.push(format!("{rel} is missing")),
+            }
+        }
+        if !mismatched.is_empty() {
+            return Err(CliError::Usage(format!(
+                "refusing to adopt the existing authoring skill at {}: its \
+                 files do not match the current payload ({}); remove the \
+                 directory to install",
+                target_dir.display(),
+                mismatched.join(", ")
             )));
         }
     }

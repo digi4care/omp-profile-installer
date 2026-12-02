@@ -165,12 +165,16 @@ symlink at the skill path, or an existing file whose bytes differ from the
 repository payload, stops the install before anything is written — existing
 project or global content is never overwritten. Re-running the install over
 a byte-identical payload is a verified no-op. When the repository payload
-has moved on, a re-run updates in place — but only when every managed file
-still matches the manifest's recorded hash: the update replaces managed
-files, removes obsolete managed files only after verifying they are
-unchanged, and preserves unrelated files. Local drift, a missing managed
-file, a symlink, an invalid manifest, or a downgrade refuses the update
-with the whole target tree untouched. There is no registry entry, ownership
+has moved on to a newer `VERSION` than the recorded install, a re-run
+updates in place — but only when every managed file still matches the
+manifest's recorded hash: the update replaces managed files, removes
+obsolete managed files only after verifying they are unchanged, and
+preserves unrelated files. An equal `VERSION` is a verified no-op; if the
+payload bytes for that same version have drifted from the recorded hashes,
+the re-run refuses instead of replacing a same-version install. Local
+drift, a missing managed file, a symlink, an invalid manifest, or a
+downgrade (an older payload `VERSION`) refuses the update with the whole
+target tree untouched. There is no registry entry, ownership
 manifest, or lifecycle command for this mode: to remove the skill, delete
 its directory.
 
@@ -283,9 +287,18 @@ the recorded digest is replaced with the new package bytes. A managed
 file you edited since install is preserved — the edit is never
 overwritten — and a file you deleted stays deleted. Managed files the new
 package version no longer ships are deleted when still unmodified, and
-preserved on disk (released from ownership) when edited. Symlink or link
-drift on a managed path fails closed before any mutation, and `update`
-refuses to move an install to an older package version (see
+preserved on disk (released from ownership) when edited. The exception is
+a managed file adopted at install as pre-existing — one reached through a
+supported main→profile link whose live bytes matched the package source:
+a source drop releases it from ownership without deleting it, however
+closely its live bytes still match. Link drift on a managed
+agent-directory path fails closed before any mutation; the guarantee is
+narrower under a separate `--skills-dir` root. There, a skill file the new
+package still ships behind a symlink component is refused as a collision
+before anything is mutated, while an obsolete skill file whose path has
+gained a symlink component is skipped — left on disk, not deleted — as the
+rest of the update proceeds. `update` refuses to move an install to an
+older package version (see
 [Source, ref, and version selection](#source-ref-and-version-selection)).
 
 ## Package-relative extension paths
