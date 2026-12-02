@@ -174,6 +174,7 @@ payload bytes for that same version have drifted from the recorded hashes,
 the re-run refuses instead of replacing a same-version install. Local
 drift, a missing managed file, a symlink, an invalid manifest, or a
 downgrade (an older payload `VERSION`) refuses the update with the whole
+target tree untouched.
 The authoring-skill mode creates no profile-registry entry or profile-package
 ownership manifest. Its skill-local `.omp-profile-installer.json` manifest
 records the installed version and per-file hashes for versioned installs.
