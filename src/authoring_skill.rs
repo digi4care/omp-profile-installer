@@ -937,15 +937,32 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                                                 // the recovered mode where
                                                 // one was found — never
                                                 // over a concurrently
-                                                // recreated original.
+                                                // recreated original. When
+                                                // the original was in fact
+                                                // concurrently recreated,
+                                                // the verified bytes are
+                                                // instead preserved under
+                                                // a no-replace recovery
+                                                // name inside the anchored
+                                                // quarantine, and the
+                                                // report names where they
+                                                // remain.
+                                                #[cfg(test)]
+                                                update_test_seam::before_missing_quarantine_restore(
+                                                    &entry, &path,
+                                                );
                                                 match pin.write_exclusive(&path, &bytes, mode) {
                                                     Ok(true) => {}
-                                                    Ok(false) => report.push(format!(
-                                                        "{path} was recreated while the \
-                                                         update ran; refusing to clobber \
-                                                         it — its verified bytes could \
-                                                         not be restored"
-                                                    )),
+                                                    Ok(false) => {
+                                                        let preserved = preserve_recovered_bytes(
+                                                            &pin, &entry, &bytes, mode,
+                                                        );
+                                                        report.push(format!(
+                                                            "{path} was recreated while the \
+                                                             update ran; refusing to clobber \
+                                                             it — {preserved}"
+                                                        ));
+                                                    }
                                                     Err(err) => report.push(format!(
                                                         "could not recreate {path} from \
                                                          the verified bytes read from \
@@ -1266,6 +1283,45 @@ enum UpdateMutation {
         bytes: Vec<u8>,
         mode: Option<u32>,
     },
+}
+
+/// Preserve already-verified bytes whose original path turned out to be
+/// concurrently recreated, so the only remaining copy is never silently
+/// dropped: the bytes are published under the first free candidate name
+/// inside the update's anchored, same-filesystem quarantine directory,
+/// starting at the quarantine entry's own (now-vacated) name. Every
+/// candidate is published with the pinned no-replace
+/// [`RootFd::write_exclusive`] — an existing entry is never overwritten —
+/// so a name collision simply moves on to the next candidate, and the
+/// recovered mode is applied where one was found. Returns the report
+/// fragment naming where the bytes remain; when every candidate is
+/// occupied the fragment says so — identifying the bytes by hash — and
+/// when publication itself fails the fragment carries that error, so the
+/// copy is never discarded silently.
+fn preserve_recovered_bytes(pin: &RootFd, entry: &str, bytes: &[u8], mode: Option<u32>) -> String {
+    // Candidate 0 is the vacated quarantine entry itself; collisions
+    // retry under numbered `.recovered-N` siblings, all anchored inside
+    // the same quarantine directory.
+    for attempt in 0..8 {
+        let candidate = if attempt == 0 {
+            entry.to_string()
+        } else {
+            format!("{entry}.recovered-{attempt}")
+        };
+        match pin.write_exclusive(&candidate, bytes, mode) {
+            Ok(true) => return format!("its verified bytes were preserved at {candidate}"),
+            Ok(false) => {}
+            Err(err) => {
+                return format!("its verified bytes could not be preserved at {candidate}: {err}");
+            }
+        }
+    }
+    format!(
+        "its verified bytes could not be preserved: every recovery name \
+         for {entry} is occupied; the bytes (sha256 {}) survive nowhere \
+         on disk",
+        sha256_hex(bytes)
+    )
 }
 
 /// Undo every journaled mutation in reverse order after a mid-update
@@ -1615,19 +1671,16 @@ fn rollback_error(cause: CliError, report: Vec<String>) -> CliError {
 /// Test-only seam for the deterministic update-path unit tests in
 /// `authoring_skill_update_tests.rs`. Compiled only under `cfg(test)`, so no
 /// hook, flag, or branch reaches runtime (release or debug) binaries. The
-/// update path consults this seam at six points — once after the first
-/// payload write, once immediately before the first obsolete managed file
-/// is quarantined, once immediately before that quarantine entry's mode
-/// lookup, once after the first obsolete file has been quarantined and
-/// journaled, once inside `rollback_update` after the rollback quarantine
-/// directory has been created but before the first written file is renamed
-/// into it, and once inside `rollback_update` after a written file's
-/// current bytes have been read and matched but before its restore/remove
-/// operation. With no hooks installed every consultation is a no-op, so
-/// update semantics are unchanged; each hook fires at most once per run
-/// (it is taken on first use). Hooks live in a thread-local: cargo runs
-/// each `#[test]` on its own thread, so parallel tests never observe each
-/// other's hooks.
+/// update path consults this seam at eight points: after the first payload
+/// write; before obsolete-file quarantine; before quarantined mode lookup;
+/// after first obsolete quarantine; before rollback renames a written file;
+/// after rollback matches a written file; after confirming a missing
+/// quarantine entry and immediately before restoring its verified bytes;
+/// and after an obsolete quarantine mode lookup fails. With no hooks
+/// installed every consultation is a no-op, so update semantics are
+/// unchanged; each hook fires at most once per run (it is taken on first
+/// use). Hooks live in a thread-local: cargo runs each `#[test]` on its own
+/// thread, so parallel tests never observe each other's hooks.
 #[cfg(test)]
 mod update_test_seam {
     use std::cell::RefCell;
@@ -1636,6 +1689,7 @@ mod update_test_seam {
     pub(super) type AfterRollbackMatchHook = Box<dyn FnMut(&str) -> io::Result<()>>;
     pub(super) type AfterQuarantinedModeLookupFailureHook = Box<dyn FnMut(&str, &str)>;
     pub(super) type BeforeRollbackRenameHook = Box<dyn FnMut(&str)>;
+    pub(super) type BeforeMissingQuarantineRestoreHook = Box<dyn FnMut(&str, &str)>;
 
     /// Hooks the update path invokes at its injection points.
     #[derive(Default)]
@@ -1688,6 +1742,11 @@ mod update_test_seam {
         /// can deterministically remove the source or recreate the target.
         pub(super) after_quarantined_mode_lookup_failure:
             Option<AfterQuarantinedModeLookupFailureHook>,
+        /// Invoked once after the second mode lookup confirms that a
+        /// verified quarantine entry is gone, immediately before its bytes
+        /// are restored with a no-replace write. Receives the quarantine
+        /// and original paths.
+        pub(super) before_missing_quarantine_restore: Option<BeforeMissingQuarantineRestoreHook>,
     }
 
     thread_local! {
@@ -1821,6 +1880,18 @@ mod update_test_seam {
             let mut slot = slot.borrow_mut();
             if let Some(hooks) = slot.as_mut()
                 && let Some(mut hook) = hooks.after_quarantined_mode_lookup_failure.take()
+            {
+                hook(entry, path);
+            }
+        })
+    }
+    /// Injection point (g): fire after the quarantined source is confirmed
+    /// missing and immediately before its journaled bytes are restored.
+    pub(super) fn before_missing_quarantine_restore(entry: &str, path: &str) {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(hooks) = slot.as_mut()
+                && let Some(mut hook) = hooks.before_missing_quarantine_restore.take()
             {
                 hook(entry, path);
             }

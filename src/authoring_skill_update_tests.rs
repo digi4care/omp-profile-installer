@@ -897,3 +897,79 @@ fn update_mode_lookup_failure_does_not_overwrite_concurrent_recreation() {
         "the old verified bytes should remain available without overwriting the concurrent file"
     );
 }
+
+#[test]
+fn update_retains_verified_bytes_when_original_is_recreated_after_quarantine_vanishes() {
+    if !child_or_spawn(
+        "update_retains_verified_bytes_when_original_is_recreated_after_quarantine_vanishes",
+    ) {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.publish(&[
+        ("VERSION", b"1.0.0\n".as_slice()),
+        ("SKILL.md", b"old skill bytes\n".as_slice()),
+        ("obsolete.txt", b"old verified bytes\n".as_slice()),
+    ]);
+    super::run_at(&fixture.root(), Scope::Project, false, false).expect("install v1");
+    let skill = fixture.skill();
+    let sentinel = skill.join("untracked.txt");
+    fs::write(&sentinel, b"unrelated bytes\n").expect("write unrelated sentinel");
+    fixture.publish(&[
+        ("VERSION", b"2.0.0\n".as_slice()),
+        ("SKILL.md", b"new skill bytes\n".as_slice()),
+    ]);
+
+    let concurrent = b"concurrent replacement bytes\n";
+    let old = b"old verified bytes\n";
+    let root = fixture.root();
+    let remove_root = root.clone();
+    let recreate_root = root.clone();
+    let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callback_ran = std::sync::Arc::clone(&hook_ran);
+    let guard = install(UpdateHooks {
+        before_quarantined_mode_lookup: Some(Box::new(|| {
+            Err(std::io::Error::other(
+                "injected quarantined mode lookup failure",
+            ))
+        })),
+        after_quarantined_mode_lookup_failure: Some(Box::new(move |entry, _path| {
+            fs::remove_file(remove_root.join(entry)).expect("remove verified quarantine entry");
+        })),
+        before_missing_quarantine_restore: Some(Box::new(move |_entry, path| {
+            fs::write(recreate_root.join(path), concurrent)
+                .expect("recreate original path concurrently");
+            callback_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..Default::default()
+    });
+    let result = super::run_at(&root, Scope::Project, false, false);
+    drop(guard);
+    let error = result
+        .expect_err("mode lookup failure must abort update")
+        .to_string();
+    assert!(error.contains("injected quarantined mode lookup failure"));
+    assert!(
+        hook_ran.load(std::sync::atomic::Ordering::SeqCst),
+        "the concurrent recreation hook must run"
+    );
+
+    assert_eq!(
+        fs::read(skill.join("obsolete.txt")).expect("concurrent original must remain"),
+        concurrent,
+        "rollback must preserve concurrent bytes byte-for-byte"
+    );
+    let actual = snapshot(&skill);
+    assert!(
+        actual.values().any(|bytes| bytes == old),
+        "old verified bytes must remain available under quarantine or recovery"
+    );
+    assert_eq!(
+        fs::read(skill.join("SKILL.md")).expect("old managed file must be restored"),
+        b"old skill bytes\n"
+    );
+    assert_eq!(
+        fs::read(sentinel).expect("unrelated file must remain"),
+        b"unrelated bytes\n"
+    );
+}
