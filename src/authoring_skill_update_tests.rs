@@ -745,3 +745,155 @@ fn update_aborts_when_obsolete_quarantined_mode_lookup_fails() {
         "unexpected quarantine/stray files"
     );
 }
+
+#[test]
+fn update_restores_verified_quarantine_bytes_when_mode_lookup_fails_and_entry_vanishes() {
+    if !child_or_spawn(
+        "update_restores_verified_quarantine_bytes_when_mode_lookup_fails_and_entry_vanishes",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    fixture.publish(&[
+        ("VERSION", b"1.0.0\n".as_slice()),
+        ("SKILL.md", b"old\n".as_slice()),
+        ("obsolete.sh", b"#!/bin/sh\nexit 0\n".as_slice()),
+    ]);
+    super::run_at(&fixture.root(), Scope::Project, false, false).expect("install v1");
+    let skill = fixture.skill();
+    let obsolete = skill.join("obsolete.sh");
+    let mut permissions = fs::metadata(&obsolete)
+        .expect("read obsolete file mode")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&obsolete, permissions).expect("set obsolete file mode");
+    let before = snapshot(&skill);
+    let before_mode = fs::metadata(&obsolete)
+        .expect("read executable mode")
+        .permissions()
+        .mode()
+        & 0o7777;
+
+    fixture.publish(&[
+        ("VERSION", b"2.0.0\n".as_slice()),
+        ("SKILL.md", b"new\n".as_slice()),
+    ]);
+    let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callback_ran = std::sync::Arc::clone(&hook_ran);
+    let root = fixture.root();
+    let guard = install(UpdateHooks {
+        before_quarantined_mode_lookup: Some(Box::new(|| {
+            Err(std::io::Error::other(
+                "injected quarantined mode lookup failure",
+            ))
+        })),
+        after_quarantined_mode_lookup_failure: Some(Box::new(move |entry, _path| {
+            fs::remove_file(root.join(entry)).expect("remove verified quarantined entry");
+            callback_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..Default::default()
+    });
+    let result = super::run_at(&fixture.root(), Scope::Project, false, false);
+    drop(guard);
+    let error = result
+        .expect_err("mode lookup failure must abort update")
+        .to_string();
+    assert!(error.contains("injected quarantined mode lookup failure"));
+    assert!(hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+
+    let actual = snapshot(&skill);
+    assert_eq!(
+        actual,
+        before,
+        "verified bytes must restore the exact old tree after the quarantine entry disappears: {}",
+        tree_diff(&before, &actual)
+    );
+    assert_eq!(
+        fs::metadata(obsolete)
+            .expect("restored executable must exist")
+            .permissions()
+            .mode()
+            & 0o7777,
+        before_mode,
+        "restoration must preserve the old executable mode"
+    );
+    assert!(
+        tree_paths(&skill)
+            .iter()
+            .all(|path| !path.contains("quarantine") && !path.contains("stray")),
+        "no quarantine or stray residue should remain"
+    );
+}
+
+#[test]
+fn update_mode_lookup_failure_does_not_overwrite_concurrent_recreation() {
+    if !child_or_spawn("update_mode_lookup_failure_does_not_overwrite_concurrent_recreation") {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.publish(&[
+        ("VERSION", b"1.0.0\n".as_slice()),
+        ("SKILL.md", b"old\n".as_slice()),
+        ("obsolete.txt", b"managed old bytes\n".as_slice()),
+    ]);
+    super::run_at(&fixture.root(), Scope::Project, false, false).expect("install v1");
+    let skill = fixture.skill();
+    fixture.publish(&[
+        ("VERSION", b"2.0.0\n".as_slice()),
+        ("SKILL.md", b"new\n".as_slice()),
+    ]);
+
+    let recreated = b"concurrent untrusted bytes\n";
+    let root = fixture.root();
+    let callback_root = root.clone();
+    let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callback_ran = std::sync::Arc::clone(&hook_ran);
+    let guard = install(UpdateHooks {
+        before_quarantined_mode_lookup: Some(Box::new(|| {
+            Err(std::io::Error::other(
+                "injected quarantined mode lookup failure",
+            ))
+        })),
+        after_quarantined_mode_lookup_failure: Some(Box::new(move |_entry, path| {
+            let original = callback_root.join(path);
+            fs::write(&original, recreated).expect("recreate original path concurrently");
+            callback_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..Default::default()
+    });
+    let result = super::run_at(&root, Scope::Project, false, false);
+    drop(guard);
+    let error = result
+        .expect_err("mode lookup failure must abort update")
+        .to_string();
+    assert!(hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        error.contains("refusing to clobber it"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read(skill.join("obsolete.txt")).expect("concurrent file must remain"),
+        recreated,
+        "rollback must never overwrite a concurrent recreation"
+    );
+    let residue = tree_paths(&skill)
+        .into_iter()
+        .filter(|path| path.contains("quarantine") || path.contains("stray"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        residue.len(),
+        2,
+        "only the intentional quarantine directory and verified old entry should remain: {residue:?}"
+    );
+    let quarantined = residue
+        .iter()
+        .find(|path| path.ends_with("/0"))
+        .expect("verified old entry should remain quarantined");
+    assert_eq!(
+        fs::read(skill.join(quarantined)).expect("read intentional quarantine entry"),
+        b"managed old bytes\n",
+        "the old verified bytes should remain available without overwriting the concurrent file"
+    );
+}

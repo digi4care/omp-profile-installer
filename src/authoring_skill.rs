@@ -868,7 +868,13 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                         // quarantined file is moved straight back — the
                         // same inode, so its mode is preserved — never
                         // over a concurrently recreated original, and
-                        // every earlier mutation rolls back.
+                        // every earlier mutation rolls back. When the
+                        // quarantined entry vanishes before that move,
+                        // the already-read verified bytes are recreated
+                        // no-replace at the original path instead, with
+                        // the mode recovered by a direct retry where one
+                        // was found; a concurrently recreated original is
+                        // never overwritten.
                         // Test-only seam (`cfg(test)` only; absent from
                         // runtime binaries): fires once immediately before
                         // the quarantine entry's mode lookup; an injected
@@ -885,6 +891,18 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                             Ok(mode) => mode,
                             Err(err) => {
                                 let mut report = Vec::new();
+                                // The lookup failure must not silently
+                                // discard the quarantined entry's mode:
+                                // retry it once directly against the
+                                // pinned descriptor so a byte-for-byte
+                                // restore below can recreate the file
+                                // faithfully; a repeated failure simply
+                                // leaves the mode unknown.
+                                let mode = pin.file_mode(&entry).ok().flatten();
+                                #[cfg(test)]
+                                update_test_seam::after_quarantined_mode_lookup_failure(
+                                    &entry, &path,
+                                );
                                 match pin.move_noreplace(&entry, &path) {
                                     Ok(()) => {}
                                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -893,6 +911,56 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                                              refusing to clobber it — the quarantined copy \
                                              remains at {entry}"
                                         ));
+                                    }
+                                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                        // NotFound has two distinct
+                                        // causes: the quarantine entry
+                                        // vanished, or the original's
+                                        // parent directory is missing.
+                                        // Only the first can be healed
+                                        // from the verified bytes read
+                                        // above.
+                                        match pin.file_mode(&entry) {
+                                            Ok(Some(_)) => report.push(format!(
+                                                "could not move {path} back from \
+                                                 quarantine (the original's parent \
+                                                 directory is missing); the verified \
+                                                 bytes remain at {entry}"
+                                            )),
+                                            Ok(None) => {
+                                                // The verified quarantine
+                                                // entry disappeared before
+                                                // it could be moved back;
+                                                // recreate the file from
+                                                // the bytes read and
+                                                // verified above, keeping
+                                                // the recovered mode where
+                                                // one was found — never
+                                                // over a concurrently
+                                                // recreated original.
+                                                match pin.write_exclusive(&path, &bytes, mode) {
+                                                    Ok(true) => {}
+                                                    Ok(false) => report.push(format!(
+                                                        "{path} was recreated while the \
+                                                         update ran; refusing to clobber \
+                                                         it — its verified bytes could \
+                                                         not be restored"
+                                                    )),
+                                                    Err(err) => report.push(format!(
+                                                        "could not recreate {path} from \
+                                                         the verified bytes read from \
+                                                         quarantine: {err}"
+                                                    )),
+                                                }
+                                            }
+                                            Err(err) => report.push(format!(
+                                                "could not move {path} back from \
+                                                 quarantine (NotFound) and could not \
+                                                 determine whether the quarantined \
+                                                 copy at {entry} still exists ({err}); \
+                                                 leaving it untouched"
+                                            )),
+                                        }
                                     }
                                     Err(move_err) => report.push(format!(
                                         "could not move {path} back from quarantine \
@@ -1566,6 +1634,7 @@ mod update_test_seam {
     use std::io;
     /// Callback type used by the rollback-match test hook.
     pub(super) type AfterRollbackMatchHook = Box<dyn FnMut(&str) -> io::Result<()>>;
+    pub(super) type AfterQuarantinedModeLookupFailureHook = Box<dyn FnMut(&str, &str)>;
     pub(super) type BeforeRollbackRenameHook = Box<dyn FnMut(&str)>;
 
     /// Hooks the update path invokes at its injection points.
@@ -1613,6 +1682,12 @@ mod update_test_seam {
         /// file is moved back by inode, and every earlier mutation rolls
         /// back.
         pub(super) before_quarantined_mode_lookup: Option<Box<dyn FnMut() -> io::Result<()>>>,
+        /// Invoked after the verified quarantined bytes' mode lookup fails
+        /// and immediately before the no-replace restore is attempted.
+        /// Receives pin-root-relative quarantine and original paths so tests
+        /// can deterministically remove the source or recreate the target.
+        pub(super) after_quarantined_mode_lookup_failure:
+            Option<AfterQuarantinedModeLookupFailureHook>,
     }
 
     thread_local! {
@@ -1736,6 +1811,18 @@ mod update_test_seam {
             match hooks.before_quarantined_mode_lookup.take() {
                 Some(mut hook) => hook(),
                 None => Ok(()),
+            }
+        })
+    }
+    /// Injection point after a verified obsolete quarantine entry's mode
+    /// lookup fails and before the no-replace restoration attempt.
+    pub(super) fn after_quarantined_mode_lookup_failure(entry: &str, path: &str) {
+        HOOKS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(hooks) = slot.as_mut()
+                && let Some(mut hook) = hooks.after_quarantined_mode_lookup_failure.take()
+            {
+                hook(entry, path);
             }
         })
     }
