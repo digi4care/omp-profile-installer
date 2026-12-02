@@ -3067,3 +3067,375 @@ fn zsh_completion_inserts_profile_names_with_spaces_as_one_word() {
         "expected final parsed word to be the complete escaped profile name; ZLE parsed:\n{output}"
     );
 }
+
+#[test]
+fn authoring_skill_requires_a_valid_scope_and_rejects_package_selectors() {
+    let temp = TestDir::new();
+    let cases: [(&[&str], &str); 3] = [
+        (&["install", "--authoring-skill"], "--scope"),
+        (
+            &["install", "--authoring-skill", "--scope", "invalid"],
+            "--scope",
+        ),
+        (
+            &[
+                "install",
+                "--authoring-skill",
+                "--scope",
+                "project",
+                "--profile",
+                "cli-contract-fixture",
+                "--source",
+                "source",
+            ],
+            "--profile",
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (args, expected_error_detail) in cases {
+        let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
+        command.args(args);
+        let output = command.output().expect("failed to execute omp-profile");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(2) {
+            failures.push(format!(
+                "{args:?}: expected usage exit 2, got {:?}:\n{stderr}",
+                output.status.code()
+            ));
+        }
+        if !stderr.contains(expected_error_detail) {
+            failures.push(format!(
+                "{args:?}: error omitted expected detail {expected_error_detail:?}:\n{stderr}"
+            ));
+        }
+        if stderr.contains("unexpected argument '--authoring-skill'") {
+            failures.push(format!(
+                "{args:?}: authoring-skill mode was rejected as an unsupported option:\n{stderr}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "invalid authoring-skill invocations were not rejected for the expected reasons:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn install_still_accepts_existing_profile_package_inputs() {
+    let temp = TestDir::new();
+    let source_root = temp.0.join("source");
+    let target = temp.0.join("targets/package-install");
+    write_cli_fixture_profile(&source_root);
+
+    install_cli_fixture(&temp, &source_root, "package-contract", &target, None);
+
+    assert_eq!(
+        fs::read(target.join("config.yml")).expect("package config was not installed"),
+        b"task:\n  eager: true\n"
+    );
+    assert_eq!(
+        fs::read(target.join("skills/fixture.md")).expect("package skill was not installed"),
+        b"fixture skill\n"
+    );
+}
+fn run_cli_git(cwd: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to execute git {}: {error}", args.join(" ")));
+    assert!(
+        output.status.success(),
+        "git {} failed:\nstdout:\n{}\nstderr:\n{}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn git_source_install_does_not_discover_invalid_shared_temp_ancestor_repository() {
+    let temp = TestDir::new();
+
+    let source_root = temp.0.join("remote-source");
+    fs::create_dir_all(&source_root).expect("failed to create remote source repository");
+    write_cli_fixture_profile(&source_root);
+    run_cli_git(&source_root, &["init"]);
+    run_cli_git(
+        &source_root,
+        &["config", "user.name", "CLI Git Source Test"],
+    );
+    run_cli_git(
+        &source_root,
+        &["config", "user.email", "cli-git-source@example.invalid"],
+    );
+    run_cli_git(&source_root, &["add", "."]);
+    run_cli_git(&source_root, &["commit", "-m", "add CLI fixture profile"]);
+    run_cli_git(&source_root, &["branch", "-M", "main"]);
+
+    let bare_remote = temp.0.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_cli_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_cli_git(&source_root, &["remote", "add", "origin", bare_remote_path]);
+    run_cli_git(&source_root, &["push", "origin", "main"]);
+    run_cli_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let shared_temp_ancestor = temp.0.join("shared-temp-repository");
+    let shared_temp = shared_temp_ancestor.join("tmp");
+    fs::create_dir_all(&shared_temp).expect("failed to create shared temporary directory");
+    fs::write(
+        shared_temp_ancestor.join(".git"),
+        format!("gitdir: {}\n", temp.0.join("missing-gitdir").display()),
+    )
+    .expect("failed to create invalid ancestor worktree metadata");
+
+    let target = temp.0.join("agent");
+    let mut command = temp.cli_command(Path::new(env!("CARGO_MANIFEST_DIR")));
+    command
+        .env("TMPDIR", &shared_temp)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{bare_remote_path}.insteadOf"),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/regression-test/cli-source.git",
+        )
+        .args([
+            "install",
+            "--profile",
+            "cli-contract-fixture",
+            "--source",
+            "github:regression-test/cli-source",
+            "--install-id",
+            "git-source-temp-ancestor",
+        ])
+        .arg("--agent-dir")
+        .arg(&target);
+    temp.configure_fake_omp(&mut command, &target, true);
+
+    let output = command
+        .output()
+        .expect("failed to execute Git source install");
+    assert!(
+        output.status.success(),
+        "Git source install failed while a shared temporary-directory ancestor carried invalid Git metadata:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(target.join("skills/fixture.md"))
+            .expect("Git source install did not write the fixture skill"),
+        b"fixture skill\n",
+        "Git source install did not use the remote fixture payload"
+    );
+}
+
+#[test]
+fn git_source_install_with_relative_tmpdir_ignores_invalid_caller_repository() {
+    let temp = TestDir::new();
+
+    let working_dir = temp.0.join("caller-repository");
+    fs::create_dir_all(&working_dir).expect("failed to create caller repository directory");
+    fs::write(working_dir.join(".git"), "gitdir: missing-gitdir\n")
+        .expect("failed to create invalid caller repository pointer");
+    let relative_tmpdir = Path::new("relative-tmp");
+    fs::create_dir(working_dir.join(relative_tmpdir))
+        .expect("failed to create relative temporary directory");
+
+    let source_root = temp.0.join("remote-source");
+    fs::create_dir_all(&source_root).expect("failed to create remote source repository");
+    write_cli_fixture_profile(&source_root);
+    run_cli_git(&source_root, &["init"]);
+    run_cli_git(
+        &source_root,
+        &["config", "user.name", "Relative TMPDIR Test"],
+    );
+    run_cli_git(
+        &source_root,
+        &["config", "user.email", "relative-tmpdir@example.invalid"],
+    );
+    run_cli_git(&source_root, &["add", "."]);
+    run_cli_git(&source_root, &["commit", "-m", "add CLI fixture profile"]);
+    run_cli_git(&source_root, &["branch", "-M", "main"]);
+
+    let bare_remote = temp.0.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_cli_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_cli_git(&source_root, &["remote", "add", "origin", bare_remote_path]);
+    run_cli_git(&source_root, &["push", "origin", "main"]);
+    run_cli_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let target = temp.0.join("agent");
+    let mut command = temp.cli_command(&working_dir);
+    command
+        .env("TMPDIR", relative_tmpdir)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{bare_remote_path}.insteadOf"),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/regression-test/cli-source.git",
+        )
+        .args([
+            "install",
+            "--profile",
+            "cli-contract-fixture",
+            "--source",
+            "github:regression-test/cli-source",
+            "--install-id",
+            "relative-tmpdir-caller-repository",
+        ])
+        .arg("--agent-dir")
+        .arg(&target);
+    temp.configure_fake_omp(&mut command, &target, true);
+
+    let output = command
+        .output()
+        .expect("failed to execute Git source install with relative TMPDIR");
+    assert!(
+        output.status.success(),
+        "Git source install discovered the unrelated caller repository when TMPDIR was relative:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(target.join("skills/fixture.md"))
+            .expect("Git source install did not write the fixture skill"),
+        b"fixture skill\n",
+        "Git source install did not use the remote fixture payload"
+    );
+    assert!(
+        !working_dir.join("regression-test").exists(),
+        "checkout was published as a stray owner directory in the caller repository"
+    );
+    assert!(
+        fs::read_dir(working_dir.join(relative_tmpdir))
+            .expect("failed to inspect relative TMPDIR")
+            .next()
+            .is_none(),
+        "Git source install left a stray checkout or temporary Git working directory in relative TMPDIR"
+    );
+}
+
+#[test]
+fn git_source_install_with_relative_xdg_state_home_publishes_under_state_root() {
+    let temp = TestDir::new();
+
+    let working_dir = temp.0.join("work");
+    fs::create_dir(&working_dir).expect("failed to create isolated command working directory");
+
+    let source_root = temp.0.join("remote-source");
+    fs::create_dir_all(&source_root).expect("failed to create remote source repository");
+    write_cli_fixture_profile(&source_root);
+    run_cli_git(&source_root, &["init"]);
+    run_cli_git(
+        &source_root,
+        &["config", "user.name", "Relative Cache Root Test"],
+    );
+    run_cli_git(
+        &source_root,
+        &[
+            "config",
+            "user.email",
+            "relative-cache-root@example.invalid",
+        ],
+    );
+    run_cli_git(&source_root, &["add", "."]);
+    run_cli_git(&source_root, &["commit", "-m", "add CLI fixture profile"]);
+    run_cli_git(&source_root, &["branch", "-M", "main"]);
+    let commit = {
+        let output = Command::new("git")
+            .current_dir(&source_root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("failed to read fixture source revision");
+        assert!(
+            output.status.success(),
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+
+    let bare_remote = temp.0.join("remote.git");
+    fs::create_dir_all(&bare_remote).expect("failed to create bare remote directory");
+    run_cli_git(&bare_remote, &["init", "--bare"]);
+    let bare_remote_path = bare_remote
+        .to_str()
+        .expect("temporary bare remote path is not UTF-8");
+    run_cli_git(&source_root, &["remote", "add", "origin", bare_remote_path]);
+    run_cli_git(&source_root, &["push", "origin", "main"]);
+    run_cli_git(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let relative_state_home = Path::new("relative-state-home");
+    let expected_checkout = working_dir
+        .join(relative_state_home)
+        .join("omp-profile/sources/regression-test/cli-source")
+        .join(&commit);
+    let target = temp.0.join("agent");
+    let mut command = temp.cli_command(&working_dir);
+    command
+        .env("XDG_STATE_HOME", relative_state_home)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{bare_remote_path}.insteadOf"),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/regression-test/cli-source.git",
+        )
+        .args([
+            "install",
+            "--profile",
+            "cli-contract-fixture",
+            "--source",
+            "github:regression-test/cli-source",
+            "--install-id",
+            "relative-cache-root",
+        ])
+        .arg("--agent-dir")
+        .arg(&target);
+    temp.configure_fake_omp(&mut command, &target, true);
+
+    let output = command
+        .output()
+        .expect("failed to execute Git source install with relative state home");
+    assert!(
+        output.status.success(),
+        "Git source install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(expected_checkout.join(".omp-topology-checkout"))
+            .expect("expected cache checkout marker was not published"),
+        commit.as_bytes(),
+        "checkout marker was not published at the relative XDG state home"
+    );
+    assert_eq!(
+        fs::read(expected_checkout.join("profiles/cli-contract-fixture/agent/skills/fixture.md"))
+            .expect("cached checkout did not contain the fixture payload"),
+        b"fixture skill\n"
+    );
+    assert!(
+        !working_dir.join("regression-test").exists(),
+        "checkout was published as a stray owner directory in the command cwd"
+    );
+    assert!(
+        !working_dir.join(&commit).exists(),
+        "checkout was published as a stray commit directory in the command cwd"
+    );
+}

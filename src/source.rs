@@ -207,12 +207,79 @@ fn validate_ref(reference: &str) -> Result<(), CliError> {
 ///
 /// All arguments are passed as an argv array — no shell is involved — and
 /// `GIT_TERMINAL_PROMPT=0` stops git from blocking on a credential prompt.
+///
+/// Every command runs from a private, empty directory created for this
+/// invocation — never the invoking project's cwd and never the shared
+/// system temp directory itself. Git discovers the nearest `.git` by
+/// walking up from its working directory, and any ancestor — the caller's
+/// checkout (which may carry metadata git rejects, e.g. a worktree `.git`
+/// file pointer that is intentionally not a valid repository) or a shared
+/// temp directory an unrelated process populated — would otherwise leak
+/// into these commands and can abort even remote-only ones like
+/// `ls-remote` before they reach the network. `GIT_CEILING_DIRECTORIES`
+/// confines discovery to that private directory and to each `-C <dir>`
+/// target: git never `chdir`s up into a ceiling directory, so listing
+/// each confined directory's parent stops the upward walk right after
+/// the directory itself was checked (the starting working directory is
+/// always checked, even when listed). None of the commands issued here
+/// needs any repository beyond its explicit `-C <dest>` checkout —
+/// remote lookups are cwd-independent — so discovery is not merely
+/// neutralized but confined.
 fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
-    let output = Command::new("git")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|err| {
+    // Git compares GIT_CEILING_DIRECTORIES entries against the absolute
+    // path of each directory it walks through, so both the private
+    // working directory and every ceiling entry must be absolute. A
+    // relative TMPDIR makes std::env::temp_dir() relative: the OS would
+    // still resolve current_dir against the caller's cwd, but the
+    // relative ceiling entries would never match the absolute walk-up
+    // path, letting discovery climb into the caller's repository.
+    // Resolve the temp base against the caller's cwd once, up front.
+    let temp_base = std::env::temp_dir();
+    let temp_base = if temp_base.is_absolute() {
+        temp_base
+    } else {
+        std::env::current_dir()
+            .map_err(|err| io_err(Path::new("."), err))?
+            .join(temp_base)
+    };
+    let cwd = temp_base.join(staging_name("omp-git-cwd"));
+    std::fs::create_dir(&cwd).map_err(|err| io_err(&cwd, err))?;
+    let result = (|| {
+        let mut ceilings: Vec<PathBuf> = Vec::new();
+        if let Some(parent) = cwd.parent() {
+            ceilings.push(parent.to_path_buf());
+        }
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            if *arg == "-C"
+                && let Some(target) = rest.next()
+            {
+                // Git resolves a relative -C target against its own
+                // working directory — the private cwd — so the ceiling
+                // for its parent must be derived from that same base.
+                let target = Path::new(target);
+                let target = if target.is_absolute() {
+                    target.to_path_buf()
+                } else {
+                    cwd.join(target)
+                };
+                if let Some(parent) = target.parent() {
+                    ceilings.push(parent.to_path_buf());
+                }
+            }
+        }
+        let ceilings = std::env::join_paths(&ceilings).map_err(|err| {
+            CliError::Profile(format!(
+                "failed to prepare the git environment for '{label}': {err}"
+            ))
+        })?;
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CEILING_DIRECTORIES", ceilings)
+            .current_dir(&cwd);
+        let output = command.output().map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 CliError::Usage(format!(
                     "git is required to fetch '{label}' but was not found in \
@@ -222,21 +289,26 @@ fn run_git(args: &[&str], label: &str) -> Result<String, CliError> {
                 io_err(Path::new("git"), err)
             }
         })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        let detail = if stderr.is_empty() {
-            format!("git exited with {}", output.status)
-        } else {
-            stderr.to_string()
-        };
-        return Err(CliError::Profile(format!(
-            "failed to fetch '{label}' via git: {detail}; check that the \
-             repository exists, the ref is valid, and network access to \
-             github.com is available"
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            let detail = if stderr.is_empty() {
+                format!("git exited with {}", output.status)
+            } else {
+                stderr.to_string()
+            };
+            return Err(CliError::Profile(format!(
+                "failed to fetch '{label}' via git: {detail}; check that the \
+                 repository exists, the ref is valid, and network access to \
+                 github.com is available"
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    })();
+    // The private directory is empty by construction, so removal is a
+    // best-effort `rmdir` that never masks the command's own result.
+    let _ = std::fs::remove_dir(&cwd);
+    result
 }
 
 fn github_url(owner: &str, repo: &str) -> String {
@@ -361,6 +433,19 @@ fn pick_remote_sha(out: &str, reference: &str, label: &str) -> Result<String, Cl
 /// Only the pinned commit is fetched (`--depth 1`), never full history:
 /// `git init` + `remote add` + `fetch origin <sha>` + detached checkout.
 fn git_clone_checkout(url: &str, commit: &str, dest: &Path, label: &str) -> Result<(), CliError> {
+    // `run_git` executes git from a private, empty directory, so a
+    // relative `dest` would be resolved by git against that directory —
+    // not the invoking process's current directory — while the marker
+    // write below would resolve it against the current directory. Resolve
+    // `dest` once against the caller's cwd so every git argument and the
+    // marker write address the same path.
+    let dest = if dest.is_absolute() {
+        dest.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| io_err(Path::new("."), err))?
+            .join(dest)
+    };
     let dest_str = dest.display().to_string();
     let git_dir = |args: &[&str]| {
         let mut full: Vec<String> = Vec::with_capacity(args.len() + 2);
@@ -370,6 +455,10 @@ fn git_clone_checkout(url: &str, commit: &str, dest: &Path, label: &str) -> Resu
         let refs: Vec<&str> = full.iter().map(String::as_str).collect();
         run_git(&refs, label)
     };
+    // `git init <dest>` must not discover the invoking project's `.git`:
+    // an unusual caller layout (e.g. a worktree `.git` file pointer that
+    // git rejects) would abort the command before the independent temp
+    // checkout exists. `run_git` already runs from a neutral directory.
     run_git(&["init", "--quiet", &dest_str], label)?;
     git_dir(&["remote", "add", "origin", url])?;
     git_dir(&["fetch", "--quiet", "--depth", "1", "origin", commit])?;
@@ -1055,9 +1144,84 @@ mod tests {
 
         drop(checkout);
 
+        let marker_path = checkout_dir.join(CHECKOUT_MARKER);
+        let lease_path = checkout_dir.join(LEASE_FILE);
+        let checkout_exists = checkout_dir.exists();
+        let marker_exists = marker_path.exists();
+        let lease_exists = lease_path.exists();
+        let exclusive_try_lock = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lease_path)
+        {
+            Ok(file) => {
+                let result = file
+                    .try_lock()
+                    .map(|()| true)
+                    .map_err(|error| format!("{error:?}"));
+                drop(file);
+                result
+            }
+            Err(error) => Err(error.to_string()),
+        };
+
+        #[cfg(target_os = "linux")]
+        let lock_diagnostics = {
+            use std::os::unix::fs::MetadataExt;
+
+            let matching_locks = match std::fs::metadata(&lease_path).map(|metadata| metadata.ino())
+            {
+                Ok(inode) => std::fs::read_to_string("/proc/locks")
+                    .map(|locks| {
+                        locks
+                            .lines()
+                            .filter(|line| {
+                                line.split_whitespace().any(|field| {
+                                    field
+                                        .rsplit(':')
+                                        .next()
+                                        .and_then(|value| value.parse::<u64>().ok())
+                                        == Some(inode)
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_else(|error| format!("unavailable: {error}")),
+                Err(error) => format!("lease inode unavailable: {error}"),
+            };
+            let matching_fds = std::fs::read_dir("/proc/self/fd")
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter_map(|entry| {
+                            std::fs::read_link(entry.path())
+                                .ok()
+                                .filter(|target| target == &lease_path)
+                                .map(|target| {
+                                    format!(
+                                        "{} -> {}",
+                                        entry.file_name().to_string_lossy(),
+                                        target.display()
+                                    )
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_else(|error| format!("unavailable: {error}"));
+            format!("matching_proc_locks=[{matching_locks}], matching_self_fds=[{matching_fds}]")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let lock_diagnostics =
+            "proc lock-holder diagnostics unavailable on this platform".to_string();
+
         assert_eq!(
             prune_cache(&cache_root, &source, &referenced, 0).unwrap(),
-            1
+            1,
+            "after dropping checkout: checkout_exists={checkout_exists}, \
+             marker_exists={marker_exists}, lease_exists={lease_exists}, \
+             exclusive_try_lock={exclusive_try_lock:?}, {lock_diagnostics}"
         );
         assert!(!checkout_dir.exists(), "unleased checkout was not pruned");
     }
@@ -1118,6 +1282,379 @@ mod tests {
         assert!(
             checkout_dir.is_dir(),
             "incomplete checkout with a shared lease was deleted"
+        );
+    }
+    struct RelativeTestDir(PathBuf);
+
+    impl RelativeTestDir {
+        fn new() -> Self {
+            std::fs::create_dir_all("target").expect("failed to create build directory");
+            loop {
+                let path = PathBuf::from("target").join(staging_name("relative-git-checkout-test"));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("failed to create relative checkout test directory: {err}"),
+                }
+            }
+        }
+    }
+
+    impl Drop for RelativeTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct GitCwdCleanup;
+
+    impl Drop for GitCwdCleanup {
+        fn drop(&mut self) {
+            let prefix = format!(".omp-git-cwd-{}-", std::process::id());
+            if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    fn isolated_fixture_git(home: &Path) -> Command {
+        let mut command = Command::new("git");
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("xdg"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"));
+        command
+    }
+
+    fn run_fixture_git(command: &mut Command) -> String {
+        let description = format!("{command:?}");
+        let output = command
+            .output()
+            .expect("failed to start isolated fixture Git command");
+        assert!(
+            output.status.success(),
+            "fixture Git command {description} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn git_clone_checkout_accepts_relative_destination() {
+        const CHILD_MODE: &str = "OMP_SOURCE_RELATIVE_DESTINATION_TEST_CHILD";
+        const FIXTURE_ROOT: &str = "OMP_SOURCE_RELATIVE_DESTINATION_TEST_FIXTURE_ROOT";
+        const DESTINATION: &str = "OMP_SOURCE_RELATIVE_DESTINATION_TEST_DESTINATION";
+        const TREE_MARKER: &str = "checkout-tree.txt";
+        const TREE_CONTENTS: &[u8] = b"pinned checkout tree\n";
+
+        if std::env::var_os(CHILD_MODE).is_some() {
+            let _cleanup_git_cwds = GitCwdCleanup;
+            let fixture_root =
+                PathBuf::from(std::env::var_os(FIXTURE_ROOT).expect("missing fixture root"));
+            let home = fixture_root.join("home");
+            let remote = fixture_root.join("remote.git");
+            let source = fixture_root.join("source");
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet", "--bare"]).arg(&remote);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet"]).arg(&source);
+            run_fixture_git(&mut command);
+            std::fs::write(source.join(TREE_MARKER), TREE_CONTENTS)
+                .expect("failed to create fixture checkout tree");
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["add", "--", TREE_MARKER]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args([
+                    "-c",
+                    "user.name=Relative destination test",
+                    "-c",
+                    "user.email=relative-destination@example.invalid",
+                    "-C",
+                ])
+                .arg(&source)
+                .args(["commit", "--quiet", "-m", "fixture"]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["rev-parse", "HEAD"]);
+            let commit = run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["push", "--quiet"])
+                .arg(&remote)
+                .arg("HEAD:refs/heads/main");
+            run_fixture_git(&mut command);
+
+            let destination =
+                PathBuf::from(std::env::var_os(DESTINATION).expect("missing relative destination"));
+            let result = git_clone_checkout(
+                remote.to_str().expect("fixture remote path is not UTF-8"),
+                &commit,
+                &destination,
+                "relative destination regression test",
+            );
+            assert!(
+                result.is_ok(),
+                "checkout at a relative destination failed: {result:?}"
+            );
+
+            let caller_destination = std::env::current_dir()
+                .expect("failed to read caller working directory")
+                .join(destination);
+            assert_eq!(
+                std::fs::read(caller_destination.join(CHECKOUT_MARKER))
+                    .expect("checkout marker was not written at the caller-relative destination"),
+                commit.as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(caller_destination.join(TREE_MARKER))
+                    .expect("checkout tree was not written at the caller-relative destination"),
+                TREE_CONTENTS
+            );
+            return;
+        }
+
+        let fixture = TestDir::new();
+        let home = fixture.0.join("home");
+        std::fs::create_dir(&home).expect("failed to create isolated Git home");
+        std::fs::create_dir(home.join("xdg")).expect("failed to create isolated XDG config");
+        std::fs::write(home.join("gitconfig"), b"").expect("failed to create empty Git config");
+
+        let relative_root = RelativeTestDir::new();
+        std::fs::create_dir(relative_root.0.join("target"))
+            .expect("failed to create relative build directory");
+        let destination = PathBuf::from("target").join(staging_name("relative-git-destination"));
+        let child =
+            Command::new(std::env::current_exe().expect("failed to locate test executable"))
+                .args([
+                    "--exact",
+                    "source::tests::git_clone_checkout_accepts_relative_destination",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join("xdg"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+                .env(CHILD_MODE, "1")
+                .env(FIXTURE_ROOT, &fixture.0)
+                .env(DESTINATION, &destination)
+                .current_dir(&relative_root.0)
+                .output()
+                .expect("failed to start isolated test subprocess");
+        assert!(
+            child.status.success(),
+            "relative destination test subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+
+        let caller_destination = relative_root.0.join(destination);
+        assert_eq!(
+            std::fs::read(caller_destination.join(CHECKOUT_MARKER))
+                .expect("checkout marker was not written at the caller-relative destination")
+                .len(),
+            40
+        );
+        assert_eq!(
+            std::fs::read(caller_destination.join(TREE_MARKER))
+                .expect("checkout tree was not written at the caller-relative destination"),
+            TREE_CONTENTS
+        );
+    }
+    #[test]
+    fn resolve_publishes_checkout_under_relative_cache_root() {
+        const CHILD_MODE: &str = "OMP_SOURCE_RELATIVE_CACHE_ROOT_TEST_CHILD";
+        const FIXTURE_ROOT: &str = "OMP_SOURCE_RELATIVE_CACHE_ROOT_TEST_FIXTURE_ROOT";
+        const CACHE_ROOT: &str = "relative-cache-parent/cache";
+        const TREE_MARKER: &str = "checkout-tree.txt";
+        const TREE_CONTENTS: &[u8] = b"pinned checkout tree\n";
+
+        if std::env::var_os(CHILD_MODE).is_some() {
+            let _cleanup_git_cwds = GitCwdCleanup;
+            let fixture_root =
+                PathBuf::from(std::env::var_os(FIXTURE_ROOT).expect("missing fixture root"));
+            let home = fixture_root.join("home");
+            let remote = fixture_root.join("remote.git");
+            let source = fixture_root.join("source");
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet", "--bare"]).arg(&remote);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command.args(["init", "--quiet"]).arg(&source);
+            run_fixture_git(&mut command);
+            std::fs::write(source.join(TREE_MARKER), TREE_CONTENTS)
+                .expect("failed to create fixture checkout tree");
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["add", "--", TREE_MARKER]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args([
+                    "-c",
+                    "user.name=Relative cache root test",
+                    "-c",
+                    "user.email=relative-cache-root@example.invalid",
+                    "-C",
+                ])
+                .arg(&source)
+                .args(["commit", "--quiet", "-m", "fixture"]);
+            run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["rev-parse", "HEAD"]);
+            let commit = run_fixture_git(&mut command);
+
+            let mut command = isolated_fixture_git(&home);
+            command
+                .args(["-C"])
+                .arg(&source)
+                .args(["push", "--quiet"])
+                .arg(&remote)
+                .arg("HEAD:refs/heads/main");
+            run_fixture_git(&mut command);
+
+            std::fs::create_dir("relative-cache-parent")
+                .expect("failed to create relative cache root parent");
+
+            let git_config = format!(
+                "[url \"file://{}\"]\n\tinsteadOf = https://github.com/owner/repo.git\n",
+                remote.display()
+            );
+            std::fs::write(home.join("gitconfig"), git_config)
+                .expect("failed to configure fixture remote rewrite");
+
+            let checkout = resolve(
+                "github:owner/repo",
+                Some(&commit),
+                Some(Path::new(CACHE_ROOT)),
+            )
+            .expect("resolve failed to publish fixture checkout");
+            let expected_root = std::env::current_dir()
+                .expect("failed to read child working directory")
+                .join(CACHE_ROOT)
+                .join("owner")
+                .join("repo")
+                .join(&commit);
+            assert_eq!(
+                std::env::current_dir()
+                    .expect("failed to read child working directory")
+                    .join(&checkout.root),
+                expected_root,
+                "resolve returned a checkout outside the relative cache root"
+            );
+            assert_eq!(
+                std::fs::read(expected_root.join(CHECKOUT_MARKER))
+                    .expect("checkout marker was not published under relative cache root"),
+                commit.as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(expected_root.join(TREE_MARKER))
+                    .expect("fixture payload was not published under relative cache root"),
+                TREE_CONTENTS
+            );
+            assert!(
+                !std::env::current_dir()
+                    .expect("failed to read child working directory")
+                    .join("owner")
+                    .exists(),
+                "stray checkout directory was created outside the relative cache root"
+            );
+            return;
+        }
+
+        let fixture = TestDir::new();
+        let home = fixture.0.join("home");
+        std::fs::create_dir(&home).expect("failed to create isolated Git home");
+        std::fs::create_dir(home.join("xdg")).expect("failed to create isolated XDG config");
+        std::fs::write(home.join("gitconfig"), b"").expect("failed to create empty Git config");
+
+        let relative_root = RelativeTestDir::new();
+        let child =
+            Command::new(std::env::current_exe().expect("failed to locate test executable"))
+                .args([
+                    "--exact",
+                    "source::tests::resolve_publishes_checkout_under_relative_cache_root",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join("xdg"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+                .env(CHILD_MODE, "1")
+                .env(FIXTURE_ROOT, &fixture.0)
+                .current_dir(&relative_root.0)
+                .output()
+                .expect("failed to start isolated test subprocess");
+        assert!(
+            child.status.success(),
+            "relative cache root test subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+
+        let expected_root = relative_root.0.join(CACHE_ROOT).join("owner").join("repo");
+        let mut entries = std::fs::read_dir(&expected_root)
+            .expect("relative cache root did not contain published repo")
+            .flatten()
+            .map(|entry| entry.path());
+        let checkout = entries
+            .next()
+            .expect("published checkout directory missing");
+        assert!(
+            entries.next().is_none(),
+            "unexpected extra cache entry published"
+        );
+        assert_eq!(
+            std::fs::read(checkout.join(CHECKOUT_MARKER))
+                .expect("checkout marker missing under relative cache root")
+                .len(),
+            40
+        );
+        assert_eq!(
+            std::fs::read(checkout.join(TREE_MARKER))
+                .expect("fixture payload missing under relative cache root"),
+            TREE_CONTENTS
+        );
+        assert!(
+            !relative_root.0.join("owner").exists(),
+            "stray checkout directory was created outside the relative cache root"
         );
     }
 }

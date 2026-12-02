@@ -27,8 +27,8 @@ Agree on the profile's purpose, intended users, tasks, behavior, extra instructi
 
 ## AI-assisted workflow
 
-> Use the repository-local skill `omp-profile-authoring`
-> (`.agents/skills/omp-profile-authoring/SKILL.md`). It is the single entry
+> Use the repository-local skill `omp-profiles-skill`
+> (`.agents/skills/omp-profiles-skill/SKILL.md`). It is the single entry
 > point for authoring a new standalone Oh My Pi (OMP) profile package or
 > changing an existing one; it routes internally between its scaffolding
 > reference (package and repository structure) and its development reference

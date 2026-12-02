@@ -45,7 +45,7 @@ Pass `--install-id` explicitly to choose a different name.
 | `list` | Shows every installable profile package in the explicitly selected source, with `--json` for machine output. Changes nothing. |
 | `install` | Plans, then applies a profile package into a target in one transaction and registers the install under its install ID; with `--target-profile P --alias C`, also delegates alias-wrapper creation to `omp --profile P --alias C` after the install lands. |
 | `status --install-id <name>` | Read-only: what the registry records, manifest health, and whether the source has moved on. |
-| `update --install-id <name>` | Re-applies an *existing* install's recorded install against the current source pin; a no-op when already current. Never creates an install. |
+| `update --install-id <name>` | Re-applies an *existing* install's recorded install against the current source pin: refreshes verified manifest-managed files, preserves local edits and deletions, removes obsolete managed files, and refuses downgrades; a no-op when already current. Never creates an install. |
 | `remove --install-id <name>` | Restores prior config values and deletes what the package added under that install ID. Files you edited since install are preserved and reported. |
 
 Every command except `completions` accepts `--json` (exactly one JSON
@@ -126,6 +126,60 @@ omp-profile install --profile omp-profile-example \
   the source declares exactly that version. It is not a tag resolver.
 - `update` refuses to move an install to an older package version, so a
   stale `--ref` or source cannot silently roll you back.
+
+## The authoring skill (`--authoring-skill`)
+
+`install --authoring-skill` installs exactly one thing: the
+`omp-profiles-skill` skill from the canonical installer repository. It is a
+separate install mode, not a profile-package install:
+
+```sh
+# Into the current Git repository:
+omp-profile install --authoring-skill --scope project
+
+# Into your home directory (available to OMP and compatible tools):
+omp-profile install --authoring-skill --scope global
+```
+
+- **Payload.** The skill's files (`SKILL.md`, `VERSION`, and its
+  `references/*.md`) are read from the canonical installer repository at the
+  remote default HEAD, resolved once and pinned to a commit; the skill
+  version comes from the payload's `VERSION` file in that snapshot, and the
+  install records a hidden `.omp-profile-installer.json` manifest with the
+  version and per-file hashes. There is no `--source`
+  to point elsewhere: this mode installs only this skill, never a
+  profile package and never arbitrary skills. `--authoring-skill` therefore
+  does not take `--source` or `--profile`, and combining it with the
+  profile-package selectors is a usage error.
+- **`--scope project`** installs under `.agents/skills/omp-profiles-skill/`
+  at the root of the current Git repository. The root is the nearest ancestor
+  containing a `.git` entry — both a `.git` directory and a worktree `.git`
+  file count. Outside a Git repository the command fails instead of guessing
+  a location.
+- **`--scope global`** installs under `$HOME/.agents/skills/omp-profiles-skill/`.
+- **`--dry-run`** prints the plan and writes nothing, per the shared dry-run
+  convention above; `--json` is accepted as on every other command.
+
+The install is fail-closed against whatever already occupies the target: a
+symlink at the skill path, or an existing file whose bytes differ from the
+repository payload, stops the install before anything is written — existing
+project or global content is never overwritten. Re-running the install over
+a byte-identical payload is a verified no-op. When the repository payload
+has moved on to a newer `VERSION` than the recorded install, a re-run
+updates in place — but only when every managed file still matches the
+manifest's recorded hash: the update replaces managed files, removes
+obsolete managed files only after verifying they are unchanged, and
+preserves unrelated files. An equal `VERSION` is a verified no-op; if the
+payload bytes for that same version have drifted from the recorded hashes,
+the re-run refuses instead of replacing a same-version install. Local
+drift, a missing managed file, a symlink, an invalid manifest, or a
+downgrade (an older payload `VERSION`) refuses the update with the whole
+target tree untouched.
+The authoring-skill mode creates no profile-registry entry or profile-package
+ownership manifest. Its skill-local `.omp-profile-installer.json` manifest
+records the installed version and per-file hashes for versioned installs.
+There is no dedicated remove command; to remove the skill, delete its
+directory.
 
 ## Profiles, install IDs, and shared agent directories
 
@@ -220,11 +274,35 @@ run the external `teddy` executable.
 ## File ownership collisions
 
 Independent of the preflight above, the install transaction itself refuses
-to overwrite anything it does not own: existing files that differ from the
-package's bytes, and config keys already owned by another install ID.
-These checks run before any mutation, so a refused install leaves the target
-untouched. To resolve one, remove the owning install first
+to touch anything it does not own, and these checks run before any
+mutation, so a refused install leaves the target untouched. A fresh
+install refuses every pre-existing file it has no ownership record for —
+even one whose bytes exactly match the package's — plus any config key
+already owned by another install ID. The single exception is a
+pre-existing file reached through a supported main→profile link whose
+live bytes match the package source: it is adopted as pre-existing rather
+than refused. To resolve a collision, remove the owning install first
 (`remove --install-id <name>`) or adjust the package.
+
+An `update` is not a fresh install: it reconciles only the files its
+ownership manifest records. A managed file whose live bytes still match
+the recorded digest is replaced with the new package bytes. A managed
+file you edited since install is preserved — the edit is never
+overwritten — and a file you deleted stays deleted. Managed files the new
+package version no longer ships are deleted when still unmodified, and
+preserved on disk (released from ownership) when edited. The exception is
+a managed file adopted at install as pre-existing — one reached through a
+supported main→profile link whose live bytes matched the package source:
+a source drop releases it from ownership without deleting it, however
+closely its live bytes still match. Link drift on a managed
+agent-directory path fails closed before any mutation; the guarantee is
+narrower under a separate `--skills-dir` root. There, a skill file the new
+package still ships behind a symlink component is refused as a collision
+before anything is mutated, while an obsolete skill file whose path has
+gained a symlink component is skipped — left on disk, not deleted — as the
+rest of the update proceeds. `update` refuses to move an install to an
+older package version (see
+[Source, ref, and version selection](#source-ref-and-version-selection)).
 
 ## Package-relative extension paths
 

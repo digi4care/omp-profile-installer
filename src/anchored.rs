@@ -451,6 +451,67 @@ impl RootFd {
         Ok(())
     }
 
+    /// Atomically rename `from` to `to`, both re-walked
+    /// component-by-component from this pinned root (`renameat` between
+    /// the two pinned parent descriptors, so source and target share one
+    /// filesystem by construction). Every ancestor is opened
+    /// `O_NOFOLLOW`; the final components are never followed — a symlink
+    /// at `from` is moved itself, and a symlink at `to` is replaced,
+    /// never written through. Missing parents are an error, exactly like
+    /// the path-based `rename`.
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from_dir, from_name) = self.walk_parent(from, None)?;
+        let (to_dir, to_name) = self.walk_parent(to, None)?;
+        let from_c = c_string(&from_name)?;
+        let to_c = c_string(&to_name)?;
+        let rc = unsafe {
+            libc::renameat(
+                from_dir.fd.as_raw_fd(),
+                from_c.as_ptr(),
+                to_dir.fd.as_raw_fd(),
+                to_c.as_ptr(),
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Move the entry at `from` to `to` without ever replacing an
+    /// existing entry at `to`: `linkat` publishes `to` as a hard link to
+    /// the same inode (failing `EEXIST` when anything already occupies
+    /// the name — the concurrent-recreation signal a restoring caller
+    /// must not clobber) and `unlinkat` then drops the `from` name.
+    /// Neither final component is followed: a symlink at `from` is
+    /// linked itself, and an existing symlink at `to` fails `EEXIST`
+    /// instead of being replaced. Both parents are re-walked
+    /// `O_NOFOLLOW` from this pinned root, so source and target share
+    /// one filesystem.
+    pub fn move_noreplace(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from_dir, from_name) = self.walk_parent(from, None)?;
+        let (to_dir, to_name) = self.walk_parent(to, None)?;
+        let from_c = c_string(&from_name)?;
+        let to_c = c_string(&to_name)?;
+        let rc = unsafe {
+            libc::linkat(
+                from_dir.fd.as_raw_fd(),
+                from_c.as_ptr(),
+                to_dir.fd.as_raw_fd(),
+                to_c.as_ptr(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let rc = unsafe { libc::unlinkat(from_dir.fd.as_raw_fd(), from_c.as_ptr(), 0) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Remove the empty directory at `rel` (never follows the final
     /// component), propagating the `unlinkat` result: `Ok(())` only when
     /// the directory was actually removed, so a caller racing an
@@ -486,7 +547,8 @@ impl RootFd {
     /// chmodded to `mode` when `chmod_created`, mirroring
     /// `fsx::makedirs_private`).
     pub fn makedirs(&self, rel: &str, mode: mode_t, chmod_created: bool) -> io::Result<()> {
-        self.walk_parent(rel, Some((mode, chmod_created)))
+        let components = rel_components(rel)?;
+        self.descend(&components, Some((mode, chmod_created)))
             .map_err(io::Error::from)
             .map(|_| ())
     }
