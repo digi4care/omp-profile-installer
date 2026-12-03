@@ -130,7 +130,7 @@ omp-profile install --profile omp-profile-example \
 ## The authoring skill (`--authoring-skill`)
 
 `install --authoring-skill` installs exactly one thing: the
-`omp-profiles-skill` skill from the canonical installer repository. It is a
+`omp-profiles` skill from the canonical installer repository. It is a
 separate install mode, not a profile-package install:
 
 ```sh
@@ -151,12 +151,12 @@ omp-profile install --authoring-skill --scope global
   profile package and never arbitrary skills. `--authoring-skill` therefore
   does not take `--source` or `--profile`, and combining it with the
   profile-package selectors is a usage error.
-- **`--scope project`** installs under `.agents/skills/omp-profiles-skill/`
+- **`--scope project`** installs under `.agents/skills/omp-profiles/`
   at the root of the current Git repository. The root is the nearest ancestor
   containing a `.git` entry — both a `.git` directory and a worktree `.git`
   file count. Outside a Git repository the command fails instead of guessing
   a location.
-- **`--scope global`** installs under `$HOME/.agents/skills/omp-profiles-skill/`.
+- **`--scope global`** installs under `$HOME/.agents/skills/omp-profiles/`.
 - **`--dry-run`** prints the plan and writes nothing, per the shared dry-run
   convention above; `--json` is accepted as on every other command.
 

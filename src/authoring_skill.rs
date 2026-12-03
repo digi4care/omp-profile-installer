@@ -1,12 +1,12 @@
 //! `install --authoring-skill`: install the repository-backed
-//! `omp-profiles-skill` into a project or global skills root.
+//! `omp-profiles` into a project or global skills root.
 //!
 //! Unlike a profile-package install this mode is stateless: it touches
 //! no registry, manifest, or profile state. The payload comes from the
 //! canonical installer repository (`github:digi4care/omp-profile-installer`):
 //! the remote's default HEAD is resolved to one pinned commit and
 //! shallow-checked out into a temporary snapshot (removed when the
-//! install finishes), and the skill tree `.agents/skills/omp-profiles-skill/`
+//! install finishes), and the skill tree `.agents/skills/omp-profiles/`
 //! — its `VERSION` file plus every regular file beneath it — is
 //! collected from that snapshot. No skill bytes are embedded in the
 //! binary, so the installed skill always matches the repository's
@@ -63,7 +63,7 @@ const SKILL_SOURCE: &str = "github:digi4care/omp-profile-installer";
 
 /// Skill payload directory inside the source repository, and the target
 /// directory (relative to the scope root) receiving it.
-const SKILL_DIR: &str = ".agents/skills/omp-profiles-skill";
+const SKILL_DIR: &str = ".agents/skills/omp-profiles";
 
 /// Installer manifest written alongside the payload files: the skill's
 /// semantic version and a SHA-256 per installed payload file, so later
@@ -607,7 +607,7 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
                 out.push(format!("unchanged {SKILL_DIR}/{rel}"));
             }
             out.push(format!(
-                "the omp-profiles-skill skill (version {version}) is already \
+                "the omp-profiles skill (version {version}) is already \
                  up to date at {}",
                 target_dir.display()
             ));
@@ -1116,7 +1116,7 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
             ));
         }
         out.push(format!(
-            "updated the omp-profiles-skill skill from {} to {version} in \
+            "updated the omp-profiles skill from {} to {version} in \
              {} ({written} written, {removed} removed, {unchanged} unchanged)",
             installed.version,
             target_dir.display()
@@ -1246,7 +1246,7 @@ fn run_at(root: &Path, scope: Scope, dry_run: bool, json: bool) -> Result<i32, C
         ));
     } else {
         out.push(format!(
-            "installed the omp-profiles-skill skill (version {version}) into {} \
+            "installed the omp-profiles skill (version {version}) into {} \
              ({written} written, {unchanged} unchanged)",
             target_dir.display()
         ));

@@ -1,12 +1,19 @@
 ---
-name: omp-profiles-skill
-description: Author standalone Oh My Pi (OMP) profile packages (omp-profile installer kit). Use when creating a new OMP profile repository from scratch — package skeleton, root config.yml manifest, README, schema aid, versioning, dry-run validation — or when researching OMP capabilities and designing or changing profile behavior for a new or existing profile — agent/config.yml semantics, extensions, hooks, agents/skills payload.
+name: omp-profiles
+description: Create and maintain OMP profile packages for the omp-profile installer. Use for work on a profile package's config.yml, agent/config.yml, extensions, hooks, versioning, or validation.
 ---
 
 # OMP profile authoring
 
 **Status:** Recorded first version
 **Goal:** produce and evolve standalone OMP profile packages that satisfy the normative package specification, install cleanly through the `omp-profile` CLI, and make only claims their payload can prove — with behavior designed on verified, version-matched OMP capabilities.
+
+## When not to use this skill
+
+Stop if the task is generic standalone `SKILL.md` authoring without an OMP
+profile package — writing or editing a skill that has no package `config.yml`
+manifest, no `agent/` payload, and is not installed or validated through the
+`omp-profile` installer. This skill covers OMP profile packages only.
 
 ## Loading this skill
 

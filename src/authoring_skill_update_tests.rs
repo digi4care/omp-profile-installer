@@ -9,7 +9,7 @@ use super::update_test_seam::{UpdateHooks, install};
 
 const CHILD_TEST: &str = "authoring_skill::authoring_skill_update_tests::";
 const CHILD_ENV: &str = "OMP_AUTHORING_UPDATE_TEST_CHILD";
-const SKILL: &str = ".agents/skills/omp-profiles-skill";
+const SKILL: &str = ".agents/skills/omp-profiles";
 
 struct Fixture(PathBuf);
 
@@ -616,7 +616,7 @@ fn update_rollback_recreates_destination_when_empty_quarantine_disappears() {
         .clone()
         .expect("rollback rename hook must execute");
     assert!(
-        rel.starts_with(".agents/skills/omp-profiles-skill/"),
+        rel.starts_with(".agents/skills/omp-profiles/"),
         "expected pin-root-relative quarantine path, got {rel}"
     );
     let actual = snapshot(&skill);
