@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
 ### Changed
 
 - **Breaking:** rename the authoring skill package from `omp-profiles-skill`
