@@ -130,7 +130,7 @@ omp-profile install --profile omp-profile-example \
 ## The authoring skill (`--authoring-skill`)
 
 `install --authoring-skill` installs exactly one thing: the
-`omp-profiles-skill` skill from the canonical installer repository. It is a
+`omp-profiles` skill from the canonical installer repository. It is a
 separate install mode, not a profile-package install:
 
 ```sh
@@ -151,12 +151,12 @@ omp-profile install --authoring-skill --scope global
   profile package and never arbitrary skills. `--authoring-skill` therefore
   does not take `--source` or `--profile`, and combining it with the
   profile-package selectors is a usage error.
-- **`--scope project`** installs under `.agents/skills/omp-profiles-skill/`
+- **`--scope project`** installs under `.agents/skills/omp-profiles/`
   at the root of the current Git repository. The root is the nearest ancestor
   containing a `.git` entry — both a `.git` directory and a worktree `.git`
   file count. Outside a Git repository the command fails instead of guessing
   a location.
-- **`--scope global`** installs under `$HOME/.agents/skills/omp-profiles-skill/`.
+- **`--scope global`** installs under `$HOME/.agents/skills/omp-profiles/`.
 - **`--dry-run`** prints the plan and writes nothing, per the shared dry-run
   convention above; `--json` is accepted as on every other command.
 
@@ -180,6 +180,31 @@ ownership manifest. Its skill-local `.omp-profile-installer.json` manifest
 records the installed version and per-file hashes for versioned installs.
 There is no dedicated remove command; to remove the skill, delete its
 directory.
+
+**Upgrading from the pre-rename skill.** CLI releases before the rename
+installed the skill as `omp-profiles-skill` under
+`.agents/skills/omp-profiles-skill/` (project scope) or
+`$HOME/.agents/skills/omp-profiles-skill/` (global scope). The renamed skill
+installs to a new path, and the CLI never migrates, renames, or deletes an
+existing `omp-profiles-skill` directory — an old install is left exactly as
+it is. To switch, remove the old directory yourself and install the renamed
+skill with an updated CLI:
+
+```sh
+# Project scope resolves at the Git root, so remove the old install from
+# there too — this anchored form works from any repository subdirectory:
+rm -rf "$(git rev-parse --show-toplevel)/.agents/skills/omp-profiles-skill"   # project-scope install
+rm -rf "$HOME/.agents/skills/omp-profiles-skill"                              # global-scope install
+omp-profile install --authoring-skill --scope project   # or: --scope global
+```
+
+Installing the renamed `omp-profiles` skill requires an updated CLI binary;
+older binaries only know the legacy `omp-profiles-skill`. Those older
+binaries keep working: the canonical repository retains the legacy v1.0.0
+source tree at `.agents/skills/omp-profiles-skill/`, so a released binary
+still finds exactly the payload it expects at default HEAD. That legacy tree
+is frozen at v1.0.0 — install with an updated CLI to get the renamed,
+maintained skill.
 
 ## Profiles, install IDs, and shared agent directories
 

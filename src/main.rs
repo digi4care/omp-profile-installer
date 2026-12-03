@@ -194,7 +194,7 @@ struct InstallArgs {
         conflicts_with = "authoring_skill"
     )]
     version: Option<semver::Version>,
-    /// Install the repository-backed omp-profiles-skill from the canonical
+    /// Install the repository-backed omp-profiles from the canonical
     /// installer repository into a project or global skills root; requires
     /// --scope and rejects every package selector
     #[arg(long, requires = "scope")]

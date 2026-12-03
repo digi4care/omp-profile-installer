@@ -121,7 +121,7 @@ fn collect_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 fn source_payload() -> BTreeMap<PathBuf, Vec<u8>> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills/omp-profiles-skill");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills/omp-profiles");
     let mut files = collect_files(&source);
     files.remove(Path::new(".omp-profile-installer.json"));
     assert!(!files.is_empty(), "source authoring skill payload is empty");
@@ -269,7 +269,7 @@ fn managed_update_refuses_empty_directory_at_new_payload_file_path_in_normal_and
             String::from_utf8_lossy(&initial_output.stdout),
             String::from_utf8_lossy(&initial_output.stderr)
         );
-        let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+        let installed_skill = project.join(".agents/skills/omp-profiles");
         let new_path = PathBuf::from("new-payload-file.txt");
         let updated_payload = BTreeMap::from([
             (PathBuf::from("VERSION"), b"1.1.0\n".to_vec()),
@@ -350,7 +350,7 @@ fn fresh_install_rejects_payload_child_beneath_reserved_manifest_before_writes()
         "reserved manifest path refusal did not identify {manifest_path}:\n{diagnostic}"
     );
     assert!(
-        !project.join(".agents/skills/omp-profiles-skill").exists(),
+        !project.join(".agents/skills/omp-profiles").exists(),
         "fresh install wrote a skill directory before refusing reserved manifest child"
     );
     assert_eq!(
@@ -378,7 +378,7 @@ fn refuses_to_adopt_unmanaged_skill_directory_with_matching_payload_subset() {
     fs::create_dir_all(&project).expect("failed to create isolated project");
     create_git_directory(&project);
 
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     let existing_files = BTreeMap::from([
         (
             PathBuf::from("VERSION"),
@@ -440,7 +440,7 @@ fn skill_payload(version: &str, skill_md: &str) -> BTreeMap<PathBuf, Vec<u8>> {
 
 fn create_remote_fixture(root: &Path, payload: &BTreeMap<PathBuf, Vec<u8>>) {
     let source = root.join("remote-source");
-    let skill = source.join(".agents/skills/omp-profiles-skill");
+    let skill = source.join(".agents/skills/omp-profiles");
     for (relative, bytes) in payload {
         let path = skill.join(relative);
         fs::create_dir_all(path.parent().expect("skill payload file has no parent"))
@@ -458,7 +458,7 @@ fn create_remote_fixture(root: &Path, payload: &BTreeMap<PathBuf, Vec<u8>>) {
             "authoring-skill-test@example.invalid",
         ],
     );
-    run_git(&source, &["add", ".agents/skills/omp-profiles-skill"]);
+    run_git(&source, &["add", ".agents/skills/omp-profiles"]);
     run_git(&source, &["commit", "-m", "add remote authoring skill"]);
     run_git(&source, &["branch", "-M", "main"]);
 
@@ -475,11 +475,11 @@ fn create_remote_fixture(root: &Path, payload: &BTreeMap<PathBuf, Vec<u8>>) {
 
 fn publish_remote_skill_version(temp: &TestDir, version: &str, skill_md: &str) {
     let source = temp.0.join("remote-source");
-    let skill = source.join(".agents/skills/omp-profiles-skill");
+    let skill = source.join(".agents/skills/omp-profiles");
     fs::write(skill.join("VERSION"), format!("{version}\n"))
         .expect("failed to update remote skill VERSION");
     fs::write(skill.join("SKILL.md"), skill_md).expect("failed to update remote skill SKILL.md");
-    run_git(&source, &["add", ".agents/skills/omp-profiles-skill"]);
+    run_git(&source, &["add", ".agents/skills/omp-profiles"]);
     run_git(
         &source,
         &["commit", "-m", "publish updated authoring skill"],
@@ -506,7 +506,7 @@ fn installs_missing_authoring_skill_from_remote_snapshot() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     assert!(
         installed_skill.is_dir(),
         "remote authoring skill was not installed at {}",
@@ -545,7 +545,7 @@ fn updates_older_managed_authoring_skill_from_new_remote_version() {
         String::from_utf8_lossy(&update_output.stderr)
     );
 
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     assert_eq!(
         fs::read_to_string(installed_skill.join("VERSION"))
             .expect("failed to read updated skill VERSION"),
@@ -577,7 +577,7 @@ fn refuses_downgrade_of_managed_authoring_skill_without_changes() {
         String::from_utf8_lossy(&initial_output.stderr)
     );
 
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     let installed_snapshot =
         snapshot_tree(&installed_skill).expect("initially installed skill is missing");
     publish_remote_skill_version(
@@ -612,7 +612,7 @@ fn refuses_downgrade_of_managed_authoring_skill_without_changes() {
 }
 
 #[test]
-fn project_scope_installs_authoring_skill_under_omp_profiles_skill_name() {
+fn project_scope_installs_authoring_skill_under_omp_profiles_name() {
     let temp = TestDir::new();
     let project = temp.0.join("project");
     create_git_directory(&project);
@@ -625,7 +625,7 @@ fn project_scope_installs_authoring_skill_under_omp_profiles_skill_name() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     assert!(
         installed_skill.is_dir(),
         "renamed authoring skill was not installed at {}",
@@ -641,16 +641,60 @@ fn project_scope_installs_authoring_skill_under_omp_profiles_skill_name() {
     assert!(
         frontmatter
             .lines()
-            .any(|line| line.trim() == "name: omp-profiles-skill"),
-        "installed SKILL.md frontmatter does not declare name: omp-profiles-skill:\n{frontmatter}"
+            .any(|line| line.trim() == "name: omp-profiles"),
+        "installed SKILL.md frontmatter does not declare name: omp-profiles:\n{frontmatter}"
     );
     assert!(
-        !project
-            .join(".agents/skills/omp-profile-authoring")
-            .exists(),
+        !project.join(".agents/skills/omp-profiles-skill").exists(),
         "old authoring-skill destination still exists"
     );
 }
+#[test]
+fn project_install_preserves_preexisting_legacy_authoring_skill() {
+    let temp = TestDir::new();
+    let project = temp.0.join("project");
+    create_git_directory(&project);
+
+    let legacy_skill = project.join(".agents/skills/omp-profiles-skill");
+    let legacy_files = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Legacy authoring skill\n\nKeep these bytes unchanged.\n".to_vec(),
+        ),
+        (
+            PathBuf::from(".omp-profile-installer.json"),
+            b"{\n  \"version\": \"1.0.0\",\n  \"files\": {}\n}\n".to_vec(),
+        ),
+        (
+            PathBuf::from("legacy-resource.txt"),
+            b"legacy-only content\n".to_vec(),
+        ),
+    ]);
+    for (relative, bytes) in &legacy_files {
+        let path = legacy_skill.join(relative);
+        fs::create_dir_all(path.parent().expect("legacy file has no parent"))
+            .expect("failed to create legacy skill directory");
+        fs::write(path, bytes).expect("failed to write legacy skill file");
+    }
+
+    let legacy_before = collect_files(&legacy_skill);
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        output.status.success(),
+        "project authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_eq!(
+        collect_files(&legacy_skill),
+        legacy_before,
+        "installing the renamed authoring skill changed the legacy skill files or manifest"
+    );
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles"));
+}
+
 #[test]
 fn project_scope_installs_source_payload_at_git_root_from_nested_directory() {
     let temp = TestDir::new();
@@ -666,7 +710,7 @@ fn project_scope_installs_source_payload_at_git_root_from_nested_directory() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&project.join(".agents/skills/omp-profiles-skill"));
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles"));
 }
 
 #[test]
@@ -685,7 +729,7 @@ fn project_scope_accepts_worktree_dot_git_file() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&project.join(".agents/skills/omp-profiles-skill"));
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles"));
 }
 
 #[test]
@@ -727,7 +771,7 @@ fn global_scope_installs_source_payload_under_isolated_home() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_installed_payload(&temp.0.join("home/.agents/skills/omp-profiles-skill"));
+    assert_installed_payload(&temp.0.join("home/.agents/skills/omp-profiles"));
 }
 
 #[test]
@@ -797,7 +841,7 @@ fn conflicting_skill_file_is_refused_without_overwriting_existing_data() {
     let temp = TestDir::new();
     let project = temp.0.join("project");
     create_git_directory(&project);
-    let target = project.join(".agents/skills/omp-profiles-skill");
+    let target = project.join(".agents/skills/omp-profiles");
     fs::create_dir_all(&target).expect("failed to seed conflicting skill directory");
     let conflict_path = target.join("SKILL.md");
     let conflict = b"user-owned conflicting skill\n";
@@ -834,7 +878,7 @@ fn symlinked_skill_target_is_refused_without_writing_through_link() {
     fs::create_dir_all(&skills_dir).expect("failed to create skill parent directory");
     let outside = temp.0.join("outside-target");
     fs::create_dir_all(&outside).expect("failed to create symlink destination");
-    let target = skills_dir.join("omp-profiles-skill");
+    let target = skills_dir.join("omp-profiles");
     symlink(&outside, &target).expect("failed to create symlinked skill target");
     let before = snapshot_tree(&temp.0);
 
@@ -860,7 +904,7 @@ fn symlinked_skill_target_is_refused_without_writing_through_link() {
 }
 fn publish_remote_skill_payload(temp: &TestDir, payload: &BTreeMap<PathBuf, Vec<u8>>) {
     let source = temp.0.join("remote-source");
-    let skill = source.join(".agents/skills/omp-profiles-skill");
+    let skill = source.join(".agents/skills/omp-profiles");
     fs::remove_dir_all(&skill).expect("failed to remove prior remote skill payload");
     for (relative, bytes) in payload {
         let path = skill.join(relative);
@@ -868,7 +912,7 @@ fn publish_remote_skill_payload(temp: &TestDir, payload: &BTreeMap<PathBuf, Vec<
             .expect("failed to create updated remote skill directory");
         fs::write(path, bytes).expect("failed to write updated remote skill payload");
     }
-    run_git(&source, &["add", "-A", ".agents/skills/omp-profiles-skill"]);
+    run_git(&source, &["add", "-A", ".agents/skills/omp-profiles"]);
     run_git(
         &source,
         &["commit", "-m", "publish transitioned skill payload"],
@@ -901,7 +945,7 @@ fn prepare_managed_file_to_directory_transition() -> (TestDir, PathBuf) {
         String::from_utf8_lossy(&initial_output.stderr)
     );
     assert_installed_payload_matches(
-        &project.join(".agents/skills/omp-profiles-skill"),
+        &project.join(".agents/skills/omp-profiles"),
         &initial_payload,
         "1.0.0",
     );
@@ -945,7 +989,7 @@ fn prepare_managed_directory_to_file_transition() -> (TestDir, PathBuf) {
         String::from_utf8_lossy(&initial_output.stderr)
     );
     assert_installed_payload_matches(
-        &project.join(".agents/skills/omp-profiles-skill"),
+        &project.join(".agents/skills/omp-profiles"),
         &initial_payload,
         "1.0.0",
     );
@@ -968,7 +1012,7 @@ fn prepare_managed_directory_to_file_transition() -> (TestDir, PathBuf) {
 #[test]
 fn managed_update_rejects_nested_directory_to_file_transition_without_mutation() {
     let (temp, project) = prepare_managed_directory_to_file_transition();
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     let before = snapshot_tree(&temp.0);
 
     let output = install_authoring_skill(&temp, &project, "project", false);
@@ -999,7 +1043,7 @@ fn managed_update_rejects_nested_directory_to_file_transition_without_mutation()
 #[test]
 fn managed_update_rejects_file_to_nested_directory_transition_without_mutation() {
     let (temp, project) = prepare_managed_file_to_directory_transition();
-    let installed_skill = project.join(".agents/skills/omp-profiles-skill");
+    let installed_skill = project.join(".agents/skills/omp-profiles");
     let before = snapshot_tree(&temp.0);
 
     let output = install_authoring_skill(&temp, &project, "project", false);
@@ -1067,7 +1111,7 @@ fn intermediate_symlink_in_cloned_skill_payload_is_refused_without_reading_outsi
 
     let outside = temp.0.join("outside-snapshot");
     let outside_agents = outside.join(".agents");
-    let outside_skill = outside_agents.join("skills/omp-profiles-skill");
+    let outside_skill = outside_agents.join("skills/omp-profiles");
     for (relative, bytes) in &payload {
         let path = outside_skill.join(relative);
         fs::create_dir_all(path.parent().expect("skill payload file has no parent"))
@@ -1103,7 +1147,7 @@ fn intermediate_symlink_in_cloned_skill_payload_is_refused_without_reading_outsi
         "source-payload symlink refusal was not identified clearly:\n{diagnostic}"
     );
     assert!(
-        !project.join(".agents/skills/omp-profiles-skill").exists(),
+        !project.join(".agents/skills/omp-profiles").exists(),
         "payload reached through the intermediate symlink was installed"
     );
     assert_eq!(
