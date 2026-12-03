@@ -181,6 +181,29 @@ records the installed version and per-file hashes for versioned installs.
 There is no dedicated remove command; to remove the skill, delete its
 directory.
 
+**Upgrading from the pre-rename skill.** CLI releases before the rename
+installed the skill as `omp-profiles-skill` under
+`.agents/skills/omp-profiles-skill/` (project scope) or
+`$HOME/.agents/skills/omp-profiles-skill/` (global scope). The renamed skill
+installs to a new path, and the CLI never migrates, renames, or deletes an
+existing `omp-profiles-skill` directory — an old install is left exactly as
+it is. To switch, remove the old directory yourself and install the renamed
+skill with an updated CLI:
+
+```sh
+rm -rf .agents/skills/omp-profiles-skill           # project-scope install
+rm -rf "$HOME/.agents/skills/omp-profiles-skill"   # global-scope install
+omp-profile install --authoring-skill --scope project   # or: --scope global
+```
+
+Installing the renamed `omp-profiles` skill requires an updated CLI binary;
+older binaries only know the legacy `omp-profiles-skill`. Those older
+binaries keep working: the canonical repository retains the legacy v1.0.0
+source tree at `.agents/skills/omp-profiles-skill/`, so a released binary
+still finds exactly the payload it expects at default HEAD. That legacy tree
+is frozen at v1.0.0 — install with an updated CLI to get the renamed,
+maintained skill.
+
 ## Profiles, install IDs, and shared agent directories
 
 Each install ID maps to exactly one target. Re-installing under the same

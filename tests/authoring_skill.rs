@@ -650,6 +650,56 @@ fn project_scope_installs_authoring_skill_under_omp_profiles_name() {
     );
 }
 #[test]
+fn project_install_preserves_preexisting_legacy_authoring_skill() {
+    let temp = TestDir::new();
+    let project = temp.0.join("project");
+    create_git_directory(&project);
+
+    let legacy_skill = project.join(".agents/skills/omp-profiles-skill");
+    let legacy_files = BTreeMap::from([
+        (PathBuf::from("VERSION"), b"1.0.0\n".to_vec()),
+        (
+            PathBuf::from("SKILL.md"),
+            b"# Legacy authoring skill\n\nKeep these bytes unchanged.\n".to_vec(),
+        ),
+        (
+            PathBuf::from(".omp-profile-installer.json"),
+            b"{\n  \"version\": \"1.0.0\",\n  \"files\": {}\n}\n".to_vec(),
+        ),
+        (
+            PathBuf::from("legacy-resource.txt"),
+            b"legacy-only content\n".to_vec(),
+        ),
+    ]);
+    for (relative, bytes) in &legacy_files {
+        let path = legacy_skill.join(relative);
+        fs::create_dir_all(path.parent().expect("legacy file has no parent"))
+            .expect("failed to create legacy skill directory");
+        fs::write(path, bytes).expect("failed to write legacy skill file");
+    }
+
+    let legacy_before = collect_files(&legacy_skill);
+    let output = install_authoring_skill(&temp, &project, "project", false);
+    assert!(
+        output.status.success(),
+        "project authoring-skill install failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_eq!(
+        collect_files(&legacy_skill),
+        legacy_before,
+        "installing the renamed authoring skill changed the legacy skill files or manifest"
+    );
+    assert_installed_payload_matches(
+        &project.join(".agents/skills/omp-profiles"),
+        &source_payload(),
+        "2.0.0",
+    );
+}
+
+#[test]
 fn project_scope_installs_source_payload_at_git_root_from_nested_directory() {
     let temp = TestDir::new();
     let project = temp.0.join("project");

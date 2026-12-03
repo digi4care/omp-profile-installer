@@ -17,7 +17,10 @@ All notable changes to this project are documented here.
   `.agents/skills/omp-profiles/` (project scope) or
   `$HOME/.agents/skills/omp-profiles/` (global scope). Installs under the
   old `.agents/skills/omp-profiles-skill/` path are not migrated
-  automatically; remove them manually.
+  automatically; remove them manually. Installing the renamed skill
+  requires an updated CLI binary; the legacy v1.0.0 source tree remains at
+  `.agents/skills/omp-profiles-skill/` so already-released binaries keep
+  finding the exact payload they expect.
 
 ## [0.6.0] - 2026-12-02
 
