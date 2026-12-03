@@ -191,8 +191,10 @@ it is. To switch, remove the old directory yourself and install the renamed
 skill with an updated CLI:
 
 ```sh
-rm -rf .agents/skills/omp-profiles-skill           # project-scope install
-rm -rf "$HOME/.agents/skills/omp-profiles-skill"   # global-scope install
+# Project scope resolves at the Git root, so remove the old install from
+# there too — this anchored form works from any repository subdirectory:
+rm -rf "$(git rev-parse --show-toplevel)/.agents/skills/omp-profiles-skill"   # project-scope install
+rm -rf "$HOME/.agents/skills/omp-profiles-skill"                              # global-scope install
 omp-profile install --authoring-skill --scope project   # or: --scope global
 ```
 
