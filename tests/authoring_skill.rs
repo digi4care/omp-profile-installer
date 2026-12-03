@@ -692,11 +692,7 @@ fn project_install_preserves_preexisting_legacy_authoring_skill() {
         legacy_before,
         "installing the renamed authoring skill changed the legacy skill files or manifest"
     );
-    assert_installed_payload_matches(
-        &project.join(".agents/skills/omp-profiles"),
-        &source_payload(),
-        "2.0.0",
-    );
+    assert_installed_payload(&project.join(".agents/skills/omp-profiles"));
 }
 
 #[test]
