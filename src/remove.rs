@@ -961,6 +961,40 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         skilldirs::SKILLS_KEY.to_string(),
         skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
     ];
+    // Entries the generic `installed`/`prior` tracking added to the
+    // leaf: recorded occurrences beyond what the user's pre-install
+    // value already held. A user edit preserves the leaf from wholesale
+    // key restoration, but these entries are still installer-owned and
+    // must be withdrawn entry by entry, exactly like the CLI-owned
+    // `config_skill_dirs` roots — while an occurrence the user's prior
+    // config already carried is never withdrawn, since that
+    // registration is the user's, not the installer's.
+    let tracked_owned_skill_dirs: Vec<String> = {
+        let string_items = |value: Option<&Option<Value>>| -> Vec<String> {
+            match value {
+                Some(Some(Value::Seq(items))) => items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Value::Str(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let installed = string_items(installed_values.get(&skills_leaf));
+        let mut prior = string_items(prior_values.get(&skills_leaf));
+        installed
+            .into_iter()
+            .filter(|entry| match prior.iter().position(|held| held == entry) {
+                Some(pos) => {
+                    prior.remove(pos);
+                    false
+                }
+                None => true,
+            })
+            .collect()
+    };
     let skill_dirs_restored = restored_keys
         .iter()
         .map(|(parts, _)| parts)
@@ -973,7 +1007,9 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         // record means no backup ownership.
         None => false,
     };
-    if (!owned_skill_dirs.is_empty() || backup_skill_scrub_pending)
+    if (!owned_skill_dirs.is_empty()
+        || !tracked_owned_skill_dirs.is_empty()
+        || backup_skill_scrub_pending)
         && config_usable
         && !skill_dirs_restored
     {
@@ -999,10 +1035,12 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 // Withdraw one occurrence per recorded entry still
                 // present. The replace-mode backup is scrubbed only of
                 // the occurrences the backup actually held; every other
-                // text is scrubbed of the full active ownership. In
-                // both cases an entry absent from the text withdraws
-                // nothing, so a user registration identical to a
-                // requested root survives.
+                // text is scrubbed of the full active ownership: the
+                // CLI-owned `config_skill_dirs` roots plus the entries
+                // the generic `installed`/`prior` tracking added to the
+                // leaf. In all cases an entry absent from the text
+                // withdraws nothing, so a user registration identical
+                // to a requested root survives.
                 let removals: Vec<String> = if editing_backup {
                     match &backup_skill_dirs {
                         Some(recorded) => recorded
@@ -1013,11 +1051,19 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         None => Vec::new(),
                     }
                 } else {
-                    owned_skill_dirs
+                    // A root recorded in both ownership sets is
+                    // withdrawn once: the install registered it only
+                    // once.
+                    let mut removals: Vec<String> = Vec::new();
+                    for entry in owned_skill_dirs
                         .iter()
-                        .filter(|entry| present.contains(entry))
-                        .cloned()
-                        .collect()
+                        .chain(tracked_owned_skill_dirs.iter())
+                    {
+                        if present.contains(entry) && !removals.contains(entry) {
+                            removals.push(entry.clone());
+                        }
+                    }
+                    removals
                 };
                 if removals.is_empty() {
                     return Ok(None);
@@ -1025,9 +1071,22 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 let text = skilldirs::edit_config_custom_dirs(&doc, &model, &removals, &[], &what)?;
                 Ok(Some((text, removals)))
             })();
+            // Whether the pass above reconciled the live config's leaf:
+            // every installer-owned entry the tracking recorded is now
+            // withdrawn or was never present, so what remains in the
+            // planned text is user content. A dry-run parse failure
+            // reconciles nothing.
+            let reconciled = matches!(&planned, Ok(_));
             match planned {
                 Ok(Some((text, removals))) => {
-                    removed_skill_dirs = removals;
+                    // Only the CLI-owned record is updated below;
+                    // tracked-owned entries were never in
+                    // `config_skill_dirs`.
+                    removed_skill_dirs = removals
+                        .iter()
+                        .filter(|entry| owned_skill_dirs.contains(entry))
+                        .cloned()
+                        .collect();
                     if editing_backup {
                         replace_restore = Some(Some(text.into_bytes()));
                     } else {
@@ -1039,6 +1098,17 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 // only; a real removal fails before any mutation.
                 Err(_) if opts.dry_run => {}
                 Err(exc) => return Err(exc),
+            }
+            // The withdrawal reconciled every installer-owned entry the
+            // generic tracking recorded for the leaf, so an "edited"
+            // preservation of the leaf no longer protects installer
+            // state — keeping it would leave the removal short of
+            // complete and a retained partial manifest holding
+            // ownership of entries this run already withdrew. A backup
+            // edit is exempt: the leaf preservation concerns the live
+            // config, not the scrubbed backup.
+            if reconciled && !editing_backup {
+                preserved_entries.retain(|(parts, _)| parts != &skills_leaf);
             }
         }
     }

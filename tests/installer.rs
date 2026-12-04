@@ -4639,6 +4639,104 @@ fn candidate_reinstall_after_package_skills_merge_removes_owned_roots_and_restor
 }
 
 #[test]
+fn candidate_reinstall_preserves_user_added_skills_root_on_remove() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "local: user\nkeep: true\n").expect("failed to seed user config");
+
+    let package_root = temp.0.join("package-skills");
+    let user_root = temp.0.join("user-added-skills");
+    let extra_root = temp.0.join("candidate-extra-skills");
+    for root in [&package_root, &user_root, &extra_root] {
+        fs::create_dir_all(root).expect("failed to create skills root");
+    }
+    let package_root_path = resolve_test_path(&package_root);
+    let user_root_path = resolve_test_path(&user_root);
+    let extra_root_path = resolve_test_path(&extra_root);
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+    let source = local_profile_source(
+        &temp,
+        &format!("skills:\n  customDirectories:\n    - {package_root_path}\n"),
+        &[],
+    );
+    let install_id = "candidate-reinstall-user-skills";
+
+    let merged = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&merged);
+    let after_merge = fs::read_to_string(&active_config).expect("merge removed active config");
+    assert!(
+        after_merge.contains(package_root_path.as_str()),
+        "merge did not register the package skills root:\n{after_merge}"
+    );
+
+    fs::write(
+        &active_config,
+        format!(
+            "local: user\nkeep: true\nskills:\n  customDirectories:\n    - {package_root_path}\n    - {user_root_path}\n"
+        ),
+    )
+    .expect("failed to simulate user skills config edit");
+
+    let candidate = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            install_id,
+            "--extra-skills-dir",
+            extra_root_arg,
+        ],
+    );
+    assert_success(&candidate);
+    let after_candidate =
+        fs::read_to_string(&active_config).expect("candidate reinstall removed active config");
+    for (path, description) in [
+        (package_root_path.as_str(), "package skills root"),
+        (user_root_path.as_str(), "user-added skills root"),
+        (extra_root_path.as_str(), "candidate CLI skills root"),
+    ] {
+        assert_eq!(
+            after_candidate.matches(path).count(),
+            1,
+            "candidate reinstall lost or duplicated {description} ({path}):\n{after_candidate}"
+        );
+    }
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user's active config");
+    assert_eq!(
+        after_remove.matches(user_root_path.as_str()).count(),
+        1,
+        "remove deleted or duplicated the user-added skills root:\n{after_remove}"
+    );
+    assert!(
+        after_remove.contains("local: user")
+            && after_remove.contains("keep: true")
+            && !after_remove.contains(package_root_path.as_str())
+            && !after_remove.contains(extra_root_path.as_str()),
+        "remove did not preserve user config while withdrawing installer-owned roots:\n{after_remove}"
+    );
+    assert!(
+        !agent_dir.join("config.yml.new").exists(),
+        "remove left the package config candidate behind"
+    );
+    assert!(
+        !manifest_path(&temp, &agent_dir).exists(),
+        "remove left the skills-root ownership record active"
+    );
+}
+
+#[test]
 fn extra_skills_dirs_dry_run_json_plans_without_side_effects() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");

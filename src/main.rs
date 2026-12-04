@@ -176,10 +176,11 @@ struct InstallArgs {
     #[arg(long, conflicts_with = "authoring_skill")]
     skills_dir: Option<String>,
     /// Register an external skills root in the target config's
-    /// skills.customDirectories (repeatable; absolute or ~-prefixed
-    /// path). Distinct from --skills-dir, which only chooses where the
-    /// package's own skills install. A missing directory is accepted
-    /// with a warning and never created.
+    /// skills.customDirectories (repeatable; accepts an absolute path,
+    /// bare `~`, or `~/…` — `~user` forms are not expanded). Distinct
+    /// from --skills-dir, which only chooses where the package's own
+    /// skills install. A missing directory is accepted with a warning
+    /// and never created.
     #[arg(
         long = "extra-skills-dir",
         value_name = "PATH",

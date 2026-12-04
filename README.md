@@ -116,10 +116,11 @@ target profile before anything is written. Registering those
 resolved package-owned entries is one of two exceptions to the
 `config.yml.new` protection (the other is `--extra-skills-dir`
 registration, described in Project Structure): on a pre-existing or
-user-edited selected named profile, only those entries are added to the
-active config — after a timestamped backup, via an atomic write —
-while every other config and extension value is preserved and the
-registration is tracked for update cleanup.
+user-edited selected named profile, only those entries — plus any
+`--extra-skills-dir` roots passed on the command line — are added to the
+active config, after a timestamped backup and via an atomic write, while
+every unrelated config value is preserved and both registrations are
+tracked for update cleanup.
 
 </td>
 <td width="33%" valign="top">
@@ -643,7 +644,7 @@ Defaults below are what the code actually applies when the option is absent.
 | `--alias` | `install` | OMP alias wrapper/symlink created after a successful install by delegating to `omp --profile <profile> --alias <alias>`; requires `--target-profile`, incompatible with `--agent-dir`, preflight-checked against `PATH` executables | no alias wrapper |
 | `--skills-dir` | `install`, `remove` | Explicit root that receives the overlay's `skills/*` | skills install under the agent directory |
 | `--extra-skills-dir` | `install` | Registers an external skills root in the target profile's active `config.yml` under `skills.customDirectories`; repeatable, absolute or `~`/`~/`-prefixed paths only. The config-mode result is applied first, then the unique CLI roots are appended as entry-level owned registrations that `remove` withdraws individually; package-provided `skills.customDirectories` values keep the selected config mode's normal lifecycle. A missing directory is accepted with a warning and never created. Unlike `--skills-dir`, which only picks where the package's own `skills/*` files install | none |
-| `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge of the package config into the active `config.yml`; `target-profile` (default) or `profile` wins | candidate mode: on install, create an absent active config; on update, refresh an installer-created, unedited config in place, keep a user-deleted config absent, and preserve a pre-existing/user-edited active config while publishing `config.yml.new` |
+| `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge of the package config into the active `config.yml`; `target-profile` (default) or `profile` wins | candidate mode: on install, create an absent active config; on update, refresh an installer-created, unedited config in place, keep a user-deleted config absent, and preserve a pre-existing/user-edited active config while publishing `config.yml.new` (package extension entries and `--extra-skills-dir` roots still register in place) |
 | `--config-replace` | `install`, `update` | Replace the active config; the pre-replacement config is restored on `remove` | candidate mode |
 | `--dry-run` | `install`, `remove`, `update`, `self-update` | Print the plan without package, registry, or persistent source-cache writes; named-profile resolution may invoke OMP and create missing profile directories | off |
 | `--json` | all commands except `completions` | Exactly one JSON document on stdout instead of human lines | human mode |
