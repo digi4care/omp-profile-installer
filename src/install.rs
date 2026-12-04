@@ -2947,57 +2947,55 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             || matches!(opts.config_mode, ConfigMode::Merge { .. })
             || (matches!(opts.config_mode, ConfigMode::Candidate)
                 && !skill_dir_additions.is_empty()))
-    {
-        if config_created_by_run
+        && (config_created_by_run
             || config_refreshed_by_run
-            || installed_values.contains_key(&skills_leaf)
-        {
-            let candidate_in_place = matches!(opts.config_mode, ConfigMode::Candidate)
-                && !config_created_by_run
-                && !config_refreshed_by_run;
-            let mut entries: Vec<Value> = if candidate_in_place {
-                // The run edited the user's existing config in place, so
-                // the installed value must not be the leaf the active
-                // config ends with: that text also carries the user's own
-                // entries, and recording them as installed would make
-                // remove's edited-config detection see an unedited leaf
-                // and restore it wholesale, discarding the user's
-                // registrations. Keep the baseline an earlier run
-                // recorded (carried into `installed_values` above) and
-                // add only this run's appended roots below, so a live
-                // leaf holding extra user entries still reads as a user
-                // edit and only the owned roots are withdrawn.
-                match installed_values.get(&skills_leaf) {
-                    Some(Some(Value::Seq(items))) => items.clone(),
-                    _ => Vec::new(),
-                }
-            } else {
-                match value::resolve_path(&package_model, &skills_leaf) {
-                    Some(Value::Seq(items)) => items.clone(),
-                    _ => Vec::new(),
-                }
-            };
-            for dir in owned {
-                if !entries
-                    .iter()
-                    .any(|item| matches!(item, Value::Str(text) if text == dir))
-                {
-                    entries.push(Value::Str(dir.clone()));
-                }
+            || installed_values.contains_key(&skills_leaf))
+    {
+        let candidate_in_place = matches!(opts.config_mode, ConfigMode::Candidate)
+            && !config_created_by_run
+            && !config_refreshed_by_run;
+        let mut entries: Vec<Value> = if candidate_in_place {
+            // The run edited the user's existing config in place, so
+            // the installed value must not be the leaf the active
+            // config ends with: that text also carries the user's own
+            // entries, and recording them as installed would make
+            // remove's edited-config detection see an unedited leaf
+            // and restore it wholesale, discarding the user's
+            // registrations. Keep the baseline an earlier run
+            // recorded (carried into `installed_values` above) and
+            // add only this run's appended roots below, so a live
+            // leaf holding extra user entries still reads as a user
+            // edit and only the owned roots are withdrawn.
+            match installed_values.get(&skills_leaf) {
+                Some(Some(Value::Seq(items))) => items.clone(),
+                _ => Vec::new(),
             }
-            // The merge top-up re-appended the user's own duplicate
-            // occurrences of prior-covered roots; the recorded baseline
-            // must include them so it equals the leaf the active config
-            // actually holds. They stay out of `config_skill_dirs`: the
-            // recorded prior value already carries them, so removal's
-            // tracked share subtracts them and never withdraws them.
-            for dir in &skill_dir_user_covered {
+        } else {
+            match value::resolve_path(&package_model, &skills_leaf) {
+                Some(Value::Seq(items)) => items.clone(),
+                _ => Vec::new(),
+            }
+        };
+        for dir in owned {
+            if !entries
+                .iter()
+                .any(|item| matches!(item, Value::Str(text) if text == dir))
+            {
                 entries.push(Value::Str(dir.clone()));
             }
-            installed_values.insert(skills_leaf, Some(Value::Seq(entries)));
-            if config_created_by_run || config_refreshed_by_run {
-                installed_values.remove(&Vec::<String>::new());
-            }
+        }
+        // The merge top-up re-appended the user's own duplicate
+        // occurrences of prior-covered roots; the recorded baseline
+        // must include them so it equals the leaf the active config
+        // actually holds. They stay out of `config_skill_dirs`: the
+        // recorded prior value already carries them, so removal's
+        // tracked share subtracts them and never withdraws them.
+        for dir in &skill_dir_user_covered {
+            entries.push(Value::Str(dir.clone()));
+        }
+        installed_values.insert(skills_leaf, Some(Value::Seq(entries)));
+        if config_created_by_run || config_refreshed_by_run {
+            installed_values.remove(&Vec::<String>::new());
         }
     }
 
