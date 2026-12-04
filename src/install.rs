@@ -1540,6 +1540,14 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // whose entries are owned through `config_extensions`, never
     // through the generic per-key `installed`/`prior` bookkeeping.
     let extensions_leaf: Vec<String> = vec![extensions::EXTENSIONS_KEY.to_string()];
+    // The active config's `skills.customDirectories` leaf: CLI-owned
+    // roots are tracked through `config_skill_dirs`, but when the
+    // package itself declares the leaf it also participates in the
+    // generic per-key `installed`/`prior` bookkeeping.
+    let skills_leaf: Vec<String> = vec![
+        skilldirs::SKILLS_KEY.to_string(),
+        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
+    ];
     // Extension entries an earlier run registered in the active
     // config. Persisted in the ownership manifest so an update
     // can withdraw exactly the entries it owns — never a user entry,
@@ -1740,6 +1748,26 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         return Err(CliError::Usage(format!(
             "refusing to install: config extension '{entry}' is already managed \
              by install ID '{owner}' for {}; refusing to register it",
+            agent_dir.display()
+        )));
+    }
+    // The profile package config's own external skills roots, resolved
+    // exactly like `declared_extensions`.
+    let declared_skill_dirs =
+        skilldirs::custom_dir_entries(&package_model, "profile package config")?;
+    // Skills roots a sibling alias owns are off limits to the package
+    // config exactly like its CLI-requested roots: the merge graft
+    // would let the package's entry mask the sibling's registration —
+    // one occurrence implicitly serving both owners — so either
+    // remove could withdraw the root out from under the other.
+    if let Some((dir, owner)) = declared_skill_dirs
+        .iter()
+        .find_map(|dir| sibling_skill_dirs.get(dir).map(|owner| (dir, owner)))
+    {
+        return Err(CliError::Usage(format!(
+            "refusing to install: extra skills dir '{dir}' declared by the \
+             profile config is already managed by install ID '{owner}' for {}; \
+             refusing to register it",
             agent_dir.display()
         )));
     }
@@ -2342,11 +2370,34 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // profile bytes.
     let mut config_skill_dirs_owned: Option<Vec<String>> = None;
     let mut skill_dir_additions: Vec<String> = Vec::new();
-    if !desired_skill_dirs.is_empty() || !previous_owned_skill_dirs.is_empty() {
+    // Appended roots the pre-run config already held: the wholesale
+    // graft dropped those occurrences and the post-pass below only
+    // restores them, so the generic `installed`/`prior` tracking
+    // covers them (removal's tracked share subtracts the recorded
+    // prior value) and they must not also become CLI-owned.
+    let mut skill_dir_prior_covered: Vec<String> = Vec::new();
+    if !desired_skill_dirs.is_empty()
+        || !previous_owned_skill_dirs.is_empty()
+        || (!sibling_skill_dirs.is_empty() && matches!(opts.config_mode, ConfigMode::Merge { .. }))
+    {
         // Fail closed on a hand-written skills shape the installer
         // cannot reason about in every mode — including replace, which
         // overwrites the file without otherwise consulting it.
         let existing_skill_dirs = skilldirs::custom_dir_entries(&user_model, &what)?;
+        // Sibling-owned roots the live config carries, one entry per
+        // occurrence: the merge graft replaces the
+        // skills.customDirectories leaf wholesale, which would
+        // silently unregister them. The merge result below re-appends
+        // the ones it dropped — occurrence for occurrence, so a
+        // user-added duplicate of a sibling-owned root keeps its own
+        // registration beside the sibling's — never recorded as this
+        // install's ownership, so the sibling's remove stays the only
+        // one that withdraws its occurrence.
+        let sibling_carry: Vec<String> = existing_skill_dirs
+            .iter()
+            .filter(|entry| sibling_skill_dirs.contains_key(*entry))
+            .cloned()
+            .collect();
         // A planned replacement overwrites the active config, so the
         // previously-owned occurrences the replaced backup actually
         // carries are recorded: remove scrubs exactly those from the
@@ -2403,15 +2454,44 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 .filter(|dir| !entries.contains(dir))
                 .cloned()
                 .collect();
-            if !skill_dir_additions.is_empty() {
-                let edited = skilldirs::edit_config_custom_dirs(
-                    &doc,
-                    &model,
-                    &[],
-                    &skill_dir_additions,
-                    &what,
-                )?
-                .into_bytes();
+            // An appended root the pre-run config already held was
+            // dropped by the wholesale graft and is only being
+            // restored: the generic `installed`/`prior` tracking
+            // covers that occurrence (removal's tracked share
+            // subtracts the recorded prior value), so it must not
+            // also become CLI-owned — removal would otherwise
+            // withdraw the user's pre-existing registration.
+            let mut prior_held = existing_skill_dirs.clone();
+            for dir in &skill_dir_additions {
+                if let Some(position) = prior_held.iter().position(|held| held == dir) {
+                    prior_held.remove(position);
+                    skill_dir_prior_covered.push(dir.clone());
+                }
+            }
+            // Sibling-owned roots the graft dropped are re-appended so
+            // the merge does not unregister them, topping each root up
+            // to the live config's occurrence count so a duplicate the
+            // user added independently keeps its own registration.
+            // They are not this install's ownership and stay out of
+            // `config_skill_dirs`.
+            let mut append = skill_dir_additions.clone();
+            let mut carried: BTreeMap<&str, usize> = BTreeMap::new();
+            for dir in &sibling_carry {
+                *carried.entry(dir.as_str()).or_insert(0) += 1;
+            }
+            for (dir, count) in carried {
+                let present = entries
+                    .iter()
+                    .chain(append.iter())
+                    .filter(|entry| entry.as_str() == dir)
+                    .count();
+                for _ in present..count {
+                    append.push(dir.to_string());
+                }
+            }
+            if !append.is_empty() {
+                let edited = skilldirs::edit_config_custom_dirs(&doc, &model, &[], &append, &what)?
+                    .into_bytes();
                 merged_bytes = Some(edited);
             }
         } else if let Some(user_doc) = &user_doc {
@@ -2459,6 +2539,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         // of installer-registered roots.
         let mut owned = previous_owned_skill_dirs.clone();
         for dir in &skill_dir_additions {
+            // Prior-covered occurrences are the user's own
+            // registrations restored after the graft, not roots this
+            // install registered.
+            if skill_dir_prior_covered.contains(dir) {
+                continue;
+            }
             if !owned.contains(dir) {
                 owned.push(dir.clone());
             }
@@ -2642,9 +2728,46 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if !installed_values.contains_key(parts) {
                     installed_values.insert(parts.clone(), installed);
                 }
-                prior_values
-                    .entry(parts.clone())
-                    .or_insert_with(|| value::resolve_path(&user_model, parts).cloned());
+                if !prior_values.contains_key(parts) {
+                    let mut prior = value::resolve_path(&user_model, parts).cloned();
+                    if *parts == skills_leaf
+                        && let Some(Value::Seq(items)) = &mut prior
+                    {
+                        // A transition into merge mode captures the
+                        // prior value from a live config that already
+                        // carries roots the installer registered: the
+                        // roots earlier runs of this alias registered
+                        // through the CLI (`config_skill_dirs`) and the
+                        // roots sibling aliases registered (their
+                        // `config_skill_dirs`). Those occurrences are
+                        // installer-owned: recording them as the user's
+                        // prior would restore the registrations on
+                        // remove — resurrecting a sibling's root even
+                        // after the sibling's own remove already
+                        // withdrew it — and that wholesale restoration
+                        // would then skip the owned-root withdrawal
+                        // below, leaving installer-registered roots
+                        // behind after uninstall. Subtract them so the
+                        // baseline holds only the user's own entries;
+                        // a leaf left empty was the installer's own
+                        // registration and restores as absent.
+                        for owned in previous_owned_skill_dirs
+                            .iter()
+                            .chain(sibling_skill_dirs.keys())
+                        {
+                            if let Some(position) = items
+                                .iter()
+                                .position(|item| matches!(item, Value::Str(text) if text == owned))
+                            {
+                                items.remove(position);
+                            }
+                        }
+                        if items.is_empty() {
+                            prior = None;
+                        }
+                    }
+                    prior_values.insert(parts.clone(), prior);
+                }
             }
             // Leaves dropped by the new profile leave the metadata
             // entirely: each was either restored to the user's prior
@@ -2713,10 +2836,6 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             || (matches!(opts.config_mode, ConfigMode::Candidate)
                 && !skill_dir_additions.is_empty()))
     {
-        let skills_leaf = vec![
-            skilldirs::SKILLS_KEY.to_string(),
-            skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
-        ];
         if config_created_by_run
             || config_refreshed_by_run
             || installed_values.contains_key(&skills_leaf)
