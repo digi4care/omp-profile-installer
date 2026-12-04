@@ -1116,7 +1116,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             // withdrawn or was never present, so what remains in the
             // planned text is user content. A dry-run parse failure
             // reconciles nothing.
-            let reconciled = matches!(&planned, Ok(_));
+            let reconciled = planned.is_ok();
             match planned {
                 Ok((planned_edit, absent)) => {
                     absent_skill_dirs = absent;
