@@ -1,6 +1,6 @@
 ---
 name: omp-profiles
-description: Create and maintain OMP profile packages for the omp-profile installer. Use for work on a profile package's config.yml, agent/config.yml, extensions, hooks, versioning, or validation.
+description: Create and maintain OMP profile packages for the omp-profile installer, including profile README/GitHub copy; use also when improving this tooling repository's own README or GitHub Description. Use for work on a profile package's config.yml, agent/config.yml, extensions, hooks, versioning, or validation.
 ---
 
 # OMP profile authoring
@@ -13,7 +13,8 @@ description: Create and maintain OMP profile packages for the omp-profile instal
 Stop if the task is generic standalone `SKILL.md` authoring without an OMP
 profile package — writing or editing a skill that has no package `config.yml`
 manifest, no `agent/` payload, and is not installed or validated through the
-`omp-profile` installer. This skill covers OMP profile packages only.
+`omp-profile` installer. This skill covers OMP profile packages and this
+tooling repository's README/GitHub Description copy only.
 
 ## Loading this skill
 
