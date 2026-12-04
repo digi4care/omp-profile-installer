@@ -969,44 +969,42 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // `config_skill_dirs` roots — while an occurrence the user's prior
     // config already carried is never withdrawn, since that
     // registration is the user's, not the installer's.
-    let tracked_owned_skill_dirs: Vec<String> = if cross_alias
-        .config_installed
-        .contains_key(&skills_leaf)
-    {
-        // A sibling alias owns the leaf's generic bookkeeping: the key
-        // restoration above left the live value untouched, and the
-        // withdrawal must too — every entry the tracking recorded may
-        // still be required by the sibling's install, so removing this
-        // alias must not unregister it. The CLI-owned
-        // `config_skill_dirs` roots are still withdrawn entry by entry
-        // below.
-        Vec::new()
-    } else {
-        let string_items = |value: Option<&Option<Value>>| -> Vec<String> {
-            match value {
-                Some(Some(Value::Seq(items))) => items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::Str(text) => Some(text.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            }
-        };
-        let installed = string_items(installed_values.get(&skills_leaf));
-        let mut prior = string_items(prior_values.get(&skills_leaf));
-        installed
-            .into_iter()
-            .filter(|entry| match prior.iter().position(|held| held == entry) {
-                Some(pos) => {
-                    prior.remove(pos);
-                    false
+    let tracked_owned_skill_dirs: Vec<String> =
+        if cross_alias.config_installed.contains_key(&skills_leaf) {
+            // A sibling alias owns the leaf's generic bookkeeping: the key
+            // restoration above left the live value untouched, and the
+            // withdrawal must too — every entry the tracking recorded may
+            // still be required by the sibling's install, so removing this
+            // alias must not unregister it. The CLI-owned
+            // `config_skill_dirs` roots are still withdrawn entry by entry
+            // below.
+            Vec::new()
+        } else {
+            let string_items = |value: Option<&Option<Value>>| -> Vec<String> {
+                match value {
+                    Some(Some(Value::Seq(items))) => items
+                        .iter()
+                        .filter_map(|item| match item {
+                            Value::Str(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
                 }
-                None => true,
-            })
-            .collect()
-    };
+            };
+            let installed = string_items(installed_values.get(&skills_leaf));
+            let mut prior = string_items(prior_values.get(&skills_leaf));
+            installed
+                .into_iter()
+                .filter(|entry| match prior.iter().position(|held| held == entry) {
+                    Some(pos) => {
+                        prior.remove(pos);
+                        false
+                    }
+                    None => true,
+                })
+                .collect()
+        };
     let skill_dirs_restored = restored_keys
         .iter()
         .map(|(parts, _)| parts)

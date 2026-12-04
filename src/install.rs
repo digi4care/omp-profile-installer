@@ -2131,9 +2131,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                                 let discounted: Vec<Value> = items
                                     .iter()
                                     .filter(|item| match item {
-                                        Value::Str(text) => {
-                                            !sibling_skill_dirs.contains_key(text)
-                                        }
+                                        Value::Str(text) => !sibling_skill_dirs.contains_key(text),
                                         _ => true,
                                     })
                                     .cloned()
@@ -2619,9 +2617,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                                 .and_then(Json::as_str),
                             original_config.as_ref(),
                         ) {
-                            (Some(recorded), Some(live)) => {
-                                fsx::sha256_hex(live) == recorded
-                            }
+                            (Some(recorded), Some(live)) => fsx::sha256_hex(live) == recorded,
                             _ => false,
                         };
                     if created_unedited {
