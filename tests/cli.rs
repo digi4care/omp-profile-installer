@@ -110,6 +110,14 @@ fn help_shows_description_and_version_option() {
         stdout.contains("--version"),
         "--help omitted the --version option: {stdout}"
     );
+    assert!(
+        stdout.contains("omp-profile install --authoring-skill"),
+        "--help omitted the authoring-skill install/update path: {stdout}"
+    );
+    assert!(
+        stdout.contains("docs/installer-guide.md"),
+        "--help omitted a direct pointer to the installer guide: {stdout}"
+    );
 }
 #[test]
 fn cli_rejects_legacy_update_alias_before_state_or_target_access() {
