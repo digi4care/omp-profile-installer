@@ -1724,6 +1724,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // config (still byte-identical to the recorded creation bytes) with
     // the changed profile package config, instead of publishing a candidate.
     let mut config_refreshed_by_run = false;
+    // Candidate mode: an in-place extra-skills registration edited an
+    // installer-created active config the user never touched: the
+    // recorded creation baseline must advance to the edited bytes so a
+    // later package config still refreshes the config in place instead
+    // of misreading the registration as a user edit.
+    let mut config_creation_baseline_advanced = false;
     // Candidate mode: the active config's extension list is the one
     // place an existing (user-owned or user-edited) config is edited in
     // place — the package's own resolved entries are registered, and
@@ -2205,6 +2211,30 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if live == &old {
                     continue; // unedited: the graft applies the profile update
                 }
+                // Sibling-owned skills roots ride in the live list
+                // without belonging to this install's recorded baseline
+                // (they stay out of `installed`, and the post-pass
+                // re-appends them after every graft): discount them
+                // before reading the divergence as a user edit, or the
+                // whole leaf would be preserved as stale on every
+                // package update. A genuine user edit still diverges
+                // once the sibling roots are out of the comparison.
+                if *parts == skills_leaf
+                    && !sibling_skill_dirs.is_empty()
+                    && let Value::Seq(items) = live
+                {
+                    let discounted: Vec<Value> = items
+                        .iter()
+                        .filter(|item| match item {
+                            Value::Str(text) => !sibling_skill_dirs.contains_key(text),
+                            _ => true,
+                        })
+                        .cloned()
+                        .collect();
+                    if discounted.len() != items.len() && Value::Seq(discounted) == old {
+                        continue;
+                    }
+                }
                 if Some(live) == value::resolve_path(&package_model, parts) {
                     continue; // already matches the new source: graft is a no-op
                 }
@@ -2511,6 +2541,33 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 )?;
                 if Some(edited.as_bytes()) != original_config.as_deref() {
                     merged_bytes = Some(edited.into_bytes());
+                    // An installer-created config the user never edited
+                    // stays installer-owned after this in-place
+                    // registration: advance the recorded creation
+                    // baseline to the edited bytes so a later package
+                    // config still refreshes the config in place
+                    // instead of misreading the registration as a user
+                    // edit and publishing a redundant `config.yml.new`.
+                    let created_unedited = existing_manifest
+                        .as_ref()
+                        .and_then(|manifest| manifest.get("config_created"))
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false)
+                        && match (
+                            existing_manifest
+                                .as_ref()
+                                .and_then(|manifest| manifest.get("config_created_sha256"))
+                                .and_then(Json::as_str),
+                            original_config.as_ref(),
+                        ) {
+                            (Some(recorded), Some(live)) => {
+                                fsx::sha256_hex(live) == recorded
+                            }
+                            _ => false,
+                        };
+                    if created_unedited {
+                        config_creation_baseline_advanced = true;
+                    }
                 }
             }
         } else if !requested_skill_dirs.is_empty() {
@@ -2925,7 +2982,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             "installed": Json::Object(state::encode_values(&installed_values)),
         },
     });
-    if config_created_by_run || config_refreshed_by_run {
+    if config_created_by_run || config_refreshed_by_run || config_creation_baseline_advanced {
         if let Some(bytes) = &merged_bytes {
             // Baseline for "the installer-created config is unedited":
             // while the live file still hashes to the recorded creation
