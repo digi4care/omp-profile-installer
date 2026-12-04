@@ -1,6 +1,6 @@
 ---
 name: omp-profiles-skill
-description: Author standalone Oh My Pi (OMP) profile packages (omp-profile installer kit). Use when creating a new OMP profile repository from scratch — package skeleton, root config.yml manifest, README, schema aid, versioning, dry-run validation — or when researching OMP capabilities and designing or changing profile behavior for a new or existing profile — agent/config.yml semantics, extensions, hooks, agents/skills payload.
+description: Author standalone Oh My Pi (OMP) profile packages (omp-profile installer kit), including profile README/GitHub copy; use also when improving this tooling repository's own README or GitHub Description. Use for package skeleton, manifest, versioning, dry-run validation, or OMP capability research and profile behavior changes — agent/config.yml, extensions, hooks, agents/skills payload.
 ---
 
 # OMP profile authoring

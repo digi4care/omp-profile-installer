@@ -19,9 +19,19 @@ Build the new repository from the example fixture: copy the *contents* of `omp-p
 - `agent/profile-config.schema.json` — copied from the kit;
 - the intended payload under `agent/` (`RULES.md`, `agents/`, `skills/`, `extensions/` as applicable).
 
+## Profile and repository descriptions
+
+- First identify what the requested copy describes: a standalone profile package or the tooling repository that supports authoring/installation. For a profile, explain why that profile exists and its verified value; for a repository, explain why the repository exists and what each component contributes—not only why customizable OMP workflows matter. For this repository, distinguish the profile-authoring skill from the `omp-profile` Rust CLI; attribute package design to the skill and discovery, preview, install, update, and removal to the CLI. Ask about the relevant motivation if unclear.
+- When scaffolding a profile, ask its creator what motivated it before writing README copy: why they wanted or made it, what problem or opportunity they saw, and what they want to make possible. For an explicit request to improve a README excerpt or create/improve a GitHub Description, ask only if that motivation is not already clear; do not infer it from the payload alone.
+- If the user is still exploring the profile idea, collaborate with the brainstorming skill: it owns the ideation process; this skill contributes OMP/profile examples, version-matched capabilities, feasibility, and limitations.
+- Keep three descriptions distinct: root `config.yml` `description` is the concise package summary; the README opening is a motivation-led excerpt and may be longer; the GitHub repository Description is a short, search-friendly summary. The latter must be accurate and semantically consistent with the manifest, not copied verbatim from it or the README.
+- Make the README excerpt specific to the creator’s motivation and intended user. Verify capability and behavior claims against the actual or approved profile design. Describe planned behavior as planned, never as already implemented. Use `Intended use` for fuller audiences, situations, and tasks rather than repeating the opening.
+- Use a concise, action-led shape for GitHub Description copy: action/value first, searchable subject next, distinctive repository components last. For this tooling repository: “Create, share, and install reusable Oh My Pi (OMP) profile packages—with an authoring skill and Rust CLI.” Adapt the verbs and components to verified scope; keep terms natural, avoid keyword stuffing, and promise no SEO/GEO rankings.
+- When copy is requested, draft the requested description(s) from the creator’s answer and package evidence. Drafting metadata is not permission to change GitHub settings; setting them still requires an explicit publish request.
+
 ## README truthfulness and repository metadata
 
-- The root README follows `PROFILE-README-TEMPLATE.md`. Every capability claim must be verifiable in `config.yml`, `agent/RULES.md`, `agent/config.yml`, `agent/agents/`, or `agent/skills/`. Describe implemented routing and limits, not aspirations; delete inapplicable template sections rather than leaving placeholders. An empty "Limits" section on a non-trivial profile is a smell.
+- Every capability claim in the root README must be verifiable in `config.yml`, `agent/RULES.md`, `agent/config.yml`, `agent/agents/`, or `agent/skills/`. Describe implemented routing and limits, not aspirations; delete inapplicable template sections rather than leaving placeholders. An empty "Limits" section on a non-trivial profile is a smell.
 - The README must link to the `omp-profile-installer` repository so readers can find the CLI.
 - Publication-readiness includes GitHub repository metadata: a Description consistent with the manifest `description`, plus the `omp-profile` topic and `omp-profiles` where possible (both preferred). These are repository settings, not `config.yml` keys. Setting them happens only with access, tooling, and an explicit publish request; otherwise report the exact outstanding action rather than claiming completion. Never edit metadata on an unrelated repository.
 

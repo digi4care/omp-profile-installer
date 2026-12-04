@@ -16,29 +16,35 @@ a fixture convenience one level down; a standalone repository puts the package
 at its root. Link readers to the
 [`omp-profile-installer`](https://github.com/digi4care/omp-profile-installer)
 repository for the `omp-profile` CLI and its installation instructions.
-Keep the README concise: it helps a human choose and install the profile and
+Keep README concise: it helps a human choose and install the profile and
 helps a coding agent orient to its role, boundaries, and source-of-truth files.
-Every claim must be verifiable in the profile's own source
-(`config.yml`, `agent/RULES.md`,
-`agent/config.yml`, `agent/agents/`,
-`agent/skills/`) — do not describe behavior the files do not
-implement. Delete sections that do not apply rather than leaving placeholders.
-Before publishing this profile repository, complete its GitHub metadata:
-set the repository Description to a concise, accurate summary consistent
-with `config.yml` `description`, and add the `omp-profile` topic so the
-planned profile website can discover it — plus `omp-profiles` where
-possible (both topics preferred). These are GitHub repository settings, not
-`config.yml` tags: they do not affect package validity, but without the
-topic the website cannot find or list the repository. If this metadata
-cannot be set (no access, repository missing, or no suitable tool), report
-the exact outstanding action to the user rather than omitting it silently.
+Every claim about implemented behavior must be verifiable in the profile's own
+source (`config.yml`, `agent/RULES.md`, `agent/config.yml`, `agent/agents/`,
+`agent/skills/`). Ground the motivation in the creator's account, not guesses
+from the payload, and describe planned behavior as planned. Delete sections
+that do not apply rather than leaving placeholders.
+Before publishing this profile repository, set its GitHub Description to a
+concise, accurate, search-friendly summary that is semantically consistent
+with the root `config.yml` `description` but is not copied verbatim from it or
+the README excerpt. Naturally include relevant search terms such as Oh My Pi
+(OMP), profile, and capabilities the package actually provides; do not stuff
+keywords or promise SEO/GEO rankings. Also add the `omp-profile` topic so the
+planned profile website can discover it, plus `omp-profiles` where possible
+(both topics preferred). These are repository settings, not `config.yml` tags.
+If this metadata cannot be set (no access, repository missing, or no suitable
+tool), report the exact outstanding action. Never edit metadata on an
+unrelated repository.
 
 ---
 
 # `<Profile Name>` Profile
 
-<One or two sentences: what the profile is and the problem it solves, drawn
-from `config.yml` `description`.>
+<Write a motivation-led opening excerpt explaining why this profile exists,
+who it serves, and the profile-specific change or value. Base the motivation
+on the creator's answer, not guesses from the payload. This excerpt is separate
+from the concise root `config.yml` description and may be longer than the
+GitHub Description. Verify capability claims against the profile's actual
+files; describe planned behavior as planned, not as already available.>
 
 ## Intended use
 
