@@ -5,11 +5,15 @@
 ### omp-profile-installer
 Repository: [`digi4care/omp-profile-installer`](https://github.com/digi4care/omp-profile-installer)<br>
 **Versioned, self-contained profile packages for [OMP](https://github.com/can1357/oh-my-pi) agent profiles**<br>
+Different projects call for different agent workflows, but you are often constrained to whatever a single
+setup offers. OMP profiles let you design and switch between reusable agent workflows, each with its own
+isolated extensions and skills. This repository provides both halves of that workflow: the `omp-profiles`
+authoring skill helps you design and create profile packages, and the `omp-profile` Rust CLI discovers,
+previews, installs, updates, and removes versioned packages.<br>
 The executable is `omp-profile`; release and installer environment variables use the `OMP_PROFILE_*` prefix.<br>
-The `omp-profile` CLI discovers profile packages in a source tree and installs them into
-named OMP target profiles: a signed-release bootstrap for the CLI itself, dry-runnable
-and reversible installs, an install registry with OMP alias-wrapper support,
-and signature-verified self-update — with no server to run and no sudo required.
+Under the hood: a signed-release bootstrap for the CLI itself, dry-runnable and reversible installs,
+an install registry with OMP alias-wrapper support, and signature-verified self-update —
+with no server to run and no sudo required.
 
 <br>
 
