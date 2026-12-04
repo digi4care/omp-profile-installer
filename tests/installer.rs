@@ -3802,6 +3802,155 @@ fn extra_skills_dirs_reinstall_adds_paths_and_remove_preserves_user_entries() {
 }
 
 #[test]
+fn remove_retry_preserves_recreated_user_skills_registration_after_config_deletion() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let extra_root = temp.0.join("extra-root");
+    fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+    let extra_root_path = extra_root.to_str().expect("test path is not UTF-8");
+
+    let source = local_profile_source(
+        &temp,
+        "unused: package config\n",
+        &[("agents/managed.md", b"package-owned file\n")],
+    );
+    let package_config = source.join("profiles").join(PROFILE).join("agent/config.yml");
+    fs::remove_file(package_config).expect("failed to remove package config from fixture");
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-remove-retry",
+            "--extra-skills-dir",
+            extra_root_path,
+        ],
+    );
+    assert_success(&installed);
+
+    let edited_file = agent_dir.join("agents/managed.md");
+    let installed_file = fs::read(&edited_file).expect("installed managed file is missing");
+    fs::write(&edited_file, b"user-edited managed file\n")
+        .expect("failed to edit installed managed file");
+
+    let first_remove =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "extra-dir-remove-retry"]);
+    assert_success(&first_remove);
+    assert!(
+        !active_config.exists(),
+        "first remove did not delete the installer-created config"
+    );
+    assert!(
+        edited_file.exists(),
+        "first remove deleted the edited managed file"
+    );
+    let manifest = manifest_path(&temp, &agent_dir);
+    assert!(
+        manifest.is_file(),
+        "first remove discarded the partial manifest needed to retry"
+    );
+
+    fs::write(
+        &active_config,
+        format!("skills:\n  customDirectories:\n    - {extra_root_path}\n"),
+    )
+    .expect("failed to recreate user config registration");
+    fs::write(&edited_file, installed_file).expect("failed to restore managed file bytes");
+
+    let retry =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "extra-dir-remove-retry"]);
+    assert_success(&retry);
+    let recreated_config =
+        fs::read_to_string(&active_config).expect("retry removed the recreated user config");
+    assert_eq!(
+        recreated_config.matches(extra_root_path).count(),
+        1,
+        "retry removed or duplicated the recreated user registration:\n{recreated_config}"
+    );
+    assert!(
+        !edited_file.exists(),
+        "retry did not remove the restored managed file"
+    );
+    assert!(!manifest.exists(), "completed retry left the ownership manifest");
+}
+
+#[test]
+fn remove_retry_preserves_recreated_user_extension_registration_after_config_deletion() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let source = local_profile_source(
+        &temp,
+        "extensions:\n  - ./extensions/retry-hook.ts\n",
+        &[
+            ("extensions/retry-hook.ts", b"package extension\n"),
+            ("agents/managed.md", b"package-owned managed file\n"),
+        ],
+    );
+    let hook_path = agent_dir
+        .join("extensions/retry-hook.ts")
+        .display()
+        .to_string();
+    let install_id = "extension-remove-retry";
+    let installed = install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id]);
+    assert_success(&installed);
+    let installed_config =
+        fs::read_to_string(&active_config).expect("install did not create its config");
+    assert_eq!(
+        installed_config.matches(&hook_path).count(),
+        1,
+        "install did not register the package extension exactly once:\n{installed_config}"
+    );
+    let managed_file = agent_dir.join("agents/managed.md");
+    let installed_file = fs::read(&managed_file).expect("installed managed file is missing");
+    fs::write(&managed_file, b"user-edited managed file\n")
+        .expect("failed to edit installed managed file");
+
+    let first_remove =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&first_remove);
+    assert!(
+        !active_config.exists(),
+        "first remove did not delete the installer-created config"
+    );
+    assert!(
+        managed_file.exists(),
+        "first remove deleted the edited managed file"
+    );
+    let manifest = manifest_path(&temp, &agent_dir);
+    assert!(
+        manifest.is_file(),
+        "first remove discarded the partial manifest needed to retry"
+    );
+
+    fs::write(
+        &active_config,
+        format!("extensions:\n  - {hook_path}\n"),
+    )
+    .expect("failed to recreate user extension registration");
+    fs::write(&managed_file, installed_file).expect("failed to restore managed file bytes");
+
+    let retry = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&retry);
+    let recreated_config =
+        fs::read_to_string(&active_config).expect("retry removed the recreated user config");
+    assert_eq!(
+        recreated_config.matches(&hook_path).count(),
+        1,
+        "retry removed or duplicated the recreated user extension registration:\n{recreated_config}"
+    );
+    assert!(
+        !managed_file.exists(),
+        "retry did not remove the restored managed file"
+    );
+    assert!(!manifest.exists(), "completed retry left the ownership manifest");
+}
+
+#[test]
 fn extra_skills_dirs_update_reasserts_owned_roots_after_config_edits() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
@@ -3911,6 +4060,32 @@ fn extra_skills_dir_relative_path_is_rejected_before_target_or_state_mutation() 
     assert!(
         !temp.0.join(relative_root).exists(),
         "relative extra root was created"
+    );
+}
+
+#[test]
+fn extra_skills_dir_expands_bare_tilde_to_home_and_succeeds() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "local: keep\n").expect("failed to seed active config");
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+    let home = temp.0.join("home");
+    let home_path = home.to_str().expect("home path is not UTF-8");
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--extra-skills-dir", "~"],
+    );
+    assert_success(&installed);
+    let installed_config =
+        fs::read_to_string(active_config).expect("active config disappeared");
+    assert!(
+        installed_config.contains(home_path),
+        "bare ~ was not registered as HOME ({home_path}):\n{installed_config}"
     );
 }
 
@@ -4518,6 +4693,50 @@ fn extra_skills_dir_without_active_or_package_config_creates_minimal_config_and_
     assert!(
         !active_config.exists(),
         "update recreated the active config after the user deleted it"
+    );
+}
+
+#[test]
+fn remove_preserves_user_added_empty_skills_mapping_in_installer_created_config() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let extra_root = temp.0.join("extra-root");
+    fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+    let extra_root_path = extra_root.to_str().expect("test path is not UTF-8");
+    let source = local_profile_source(&temp, "package config: unused\n", &[]);
+    let package_config = source.join("profiles").join(PROFILE).join("agent/config.yml");
+    fs::remove_file(package_config).expect("failed to remove package config from fixture");
+    assert!(!active_config.exists());
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "empty-skills-config",
+            "--extra-skills-dir",
+            extra_root_path,
+        ],
+    );
+    assert_success(&installed);
+    let installer_config =
+        fs::read_to_string(&active_config).expect("install did not create active config");
+    assert!(
+        installer_config.contains(extra_root_path),
+        "install did not register the extra skills root:\n{installer_config}"
+    );
+
+    fs::write(&active_config, "skills: {}\n").expect("failed to add empty user skills mapping");
+    let removed =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "empty-skills-config"]);
+    assert_success(&removed);
+    assert_eq!(
+        fs::read(&active_config).expect("remove deleted user-added skills mapping"),
+        b"skills: {}\n",
+        "remove changed the user-added empty skills mapping"
     );
 }
 #[test]

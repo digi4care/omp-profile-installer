@@ -106,16 +106,17 @@ There is no unsigned fallback.
 ### 🧩 Config modes that preserve yours
 Candidate mode (default) creates an absent active config from the profile package.
 With a pre-existing or user-edited active config it publishes `config.yml.new`
-without rewriting the active file (package-relative extension registration
-excepted — see below); an installer-created, unedited config
+without rewriting the active file (package-relative extension and
+extra-skills registration excepted — see below); an installer-created, unedited config
 refreshes in place on update, and a config the user deleted stays absent. `--config-merge` (target-profile or profile precedence) and
 `--config-replace` (backup + restore on remove) are explicit.
 Relative `extensions:` paths in the package's `agent/config.yml`
 are validated and resolved to absolute paths under the selected
 target profile before anything is written. Registering those
-resolved package-owned entries is the single exception to the
-`config.yml.new` protection: on a pre-existing or user-edited
-selected named profile, only those entries are added to the
+resolved package-owned entries is one of two exceptions to the
+`config.yml.new` protection (the other is `--extra-skills-dir`
+registration, described in Project Structure): on a pre-existing or
+user-edited selected named profile, only those entries are added to the
 active config — after a timestamped backup, via an atomic write —
 while every other config and extension value is preserved and the
 registration is tracked for update cleanup.
@@ -589,8 +590,9 @@ plus an `agent/` overlay; catalog packages live at `profiles/<slug>/`. The
 package manifest `config.yml` is distinct from the overlay's
 `agent/config.yml`, which the selected config mode handles separately — the
 mode mechanics are described under Config modes above, and the
-package-relative `extensions:` resolution and registration contract (the
-single exception to candidate-mode protection) is specified in the
+package-relative `extensions:` resolution and registration contract (one
+exception to candidate-mode protection; `--extra-skills-dir` registration
+below is the other) is specified in the
 [installer guide](docs/installer-guide.md#package-relative-extension-paths).
 `agent/skills/*` can be routed to a separate root with `--skills-dir`. The
 installer rejects symlinks and unsafe relative paths inside the overlay.
@@ -606,7 +608,8 @@ omp-profile install --profile <slug> --source <src> \
   --extra-skills-dir /opt/team-skills
 ```
 
-Only absolute or `~`-prefixed paths are accepted; a missing directory is
+Only absolute paths, bare `~` (the home directory), or `~/`-prefixed paths
+are accepted; a missing directory is
 accepted with a warning and never created. When the package's own
 `agent/config.yml` also declares `skills.customDirectories`, the selected
 config mode's result is applied first and the installer's roots are appended
@@ -639,7 +642,7 @@ Defaults below are what the code actually applies when the option is absent.
 | `--install-id` | `install`, `remove`, `status`, `update` | Stable registry ID selecting the install | target profile name, else lowercased agent-dir basename; `update` requires it |
 | `--alias` | `install` | OMP alias wrapper/symlink created after a successful install by delegating to `omp --profile <profile> --alias <alias>`; requires `--target-profile`, incompatible with `--agent-dir`, preflight-checked against `PATH` executables | no alias wrapper |
 | `--skills-dir` | `install`, `remove` | Explicit root that receives the overlay's `skills/*` | skills install under the agent directory |
-| `--extra-skills-dir` | `install` | Registers an external skills root in the target profile's active `config.yml` under `skills.customDirectories`; repeatable, absolute or `~`-prefixed paths only. The config-mode result is applied first, then the unique CLI roots are appended as entry-level owned registrations that `remove` withdraws individually; package-provided `skills.customDirectories` values keep the selected config mode's normal lifecycle. A missing directory is accepted with a warning and never created. Unlike `--skills-dir`, which only picks where the package's own `skills/*` files install | none |
+| `--extra-skills-dir` | `install` | Registers an external skills root in the target profile's active `config.yml` under `skills.customDirectories`; repeatable, absolute or `~`/`~/`-prefixed paths only. The config-mode result is applied first, then the unique CLI roots are appended as entry-level owned registrations that `remove` withdraws individually; package-provided `skills.customDirectories` values keep the selected config mode's normal lifecycle. A missing directory is accepted with a warning and never created. Unlike `--skills-dir`, which only picks where the package's own `skills/*` files install | none |
 | `--config-merge` + `--config-precedence` | `install`, `update` | Structural merge of the package config into the active `config.yml`; `target-profile` (default) or `profile` wins | candidate mode: on install, create an absent active config; on update, refresh an installer-created, unedited config in place, keep a user-deleted config absent, and preserve a pre-existing/user-edited active config while publishing `config.yml.new` |
 | `--config-replace` | `install`, `update` | Replace the active config; the pre-replacement config is restored on `remove` | candidate mode |
 | `--dry-run` | `install`, `remove`, `update`, `self-update` | Print the plan without package, registry, or persistent source-cache writes; named-profile resolution may invoke OMP and create missing profile directories | off |
