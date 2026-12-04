@@ -194,9 +194,8 @@ pub fn edit_config_custom_dirs(
     for removal in removals {
         let values: Vec<_> = sequence.values().collect();
         let index = values.iter().position(|node| {
-            node.as_scalar().is_some_and(|scalar| {
-                ScalarValue::from_scalar(scalar).value() == removal.as_str()
-            })
+            node.as_scalar()
+                .is_some_and(|scalar| ScalarValue::from_scalar(scalar).value() == removal.as_str())
         });
         if let Some(index) = index {
             sequence.remove(index);

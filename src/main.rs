@@ -180,7 +180,11 @@ struct InstallArgs {
     /// path). Distinct from --skills-dir, which only chooses where the
     /// package's own skills install. A missing directory is accepted
     /// with a warning and never created.
-    #[arg(long = "extra-skills-dir", value_name = "PATH", conflicts_with = "authoring_skill")]
+    #[arg(
+        long = "extra-skills-dir",
+        value_name = "PATH",
+        conflicts_with = "authoring_skill"
+    )]
     extra_skills_dirs: Vec<String>,
     /// Merge the profile package config into the active config.yml, preserving
     /// target-profile values (this command only; never remembered)
