@@ -969,7 +969,19 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // `config_skill_dirs` roots — while an occurrence the user's prior
     // config already carried is never withdrawn, since that
     // registration is the user's, not the installer's.
-    let tracked_owned_skill_dirs: Vec<String> = {
+    let tracked_owned_skill_dirs: Vec<String> = if cross_alias
+        .config_installed
+        .contains_key(&skills_leaf)
+    {
+        // A sibling alias owns the leaf's generic bookkeeping: the key
+        // restoration above left the live value untouched, and the
+        // withdrawal must too — every entry the tracking recorded may
+        // still be required by the sibling's install, so removing this
+        // alias must not unregister it. The CLI-owned
+        // `config_skill_dirs` roots are still withdrawn entry by entry
+        // below.
+        Vec::new()
+    } else {
         let string_items = |value: Option<&Option<Value>>| -> Vec<String> {
             match value {
                 Some(Some(Value::Seq(items))) => items
@@ -1079,14 +1091,25 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             let reconciled = matches!(&planned, Ok(_));
             match planned {
                 Ok(Some((text, removals))) => {
-                    // Only the CLI-owned record is updated below;
-                    // tracked-owned entries were never in
-                    // `config_skill_dirs`.
-                    removed_skill_dirs = removals
-                        .iter()
-                        .filter(|entry| owned_skill_dirs.contains(entry))
-                        .cloned()
-                        .collect();
+                    removed_skill_dirs = if editing_backup {
+                        // The scrubbed backup's own record is
+                        // discharged: every scrubbed occurrence leaves
+                        // the retained ownership, including roots the
+                        // active `config_skill_dirs` never carried.
+                        // Recording only the active share would let a
+                        // retry withdraw a surviving user duplicate
+                        // from the restored backup.
+                        removals.clone()
+                    } else {
+                        // Only the CLI-owned record is updated below;
+                        // tracked-owned entries were never in
+                        // `config_skill_dirs`.
+                        removals
+                            .iter()
+                            .filter(|entry| owned_skill_dirs.contains(entry))
+                            .cloned()
+                            .collect()
+                    };
                     if editing_backup {
                         replace_restore = Some(Some(text.into_bytes()));
                     } else {
@@ -1935,6 +1958,14 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             unresolved_values.insert(parts.clone(), value.clone());
         }
     }
+    if !config_present {
+        // The config was already absent before this removal, so no live
+        // config carries the skills.customDirectories entries: keeping
+        // the generic installed/prior tracking of the leaf in the
+        // retained partial manifest would let a retry withdraw a
+        // matching entry from a config the user creates later.
+        unresolved_values.remove(&skills_leaf);
+    }
 
     if !conflicts.is_empty() {
         let manifest_obj = manifest.as_object_mut().expect("manifest is an object");
@@ -1994,7 +2025,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             "installed".to_string(),
             Json::Object(state::encode_values(&unresolved_values)),
         );
-        let prior_subset: std::collections::BTreeMap<PathKey, Option<Value>> = unresolved_parts
+        let mut prior_subset: std::collections::BTreeMap<PathKey, Option<Value>> = unresolved_parts
             .iter()
             .filter_map(|parts| {
                 prior_values
@@ -2002,6 +2033,12 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     .map(|prior| (parts.clone(), prior.clone()))
             })
             .collect();
+        if !config_present {
+            // Same discharge as for `installed` above: the absent
+            // config carried no skills.customDirectories entries, so no
+            // prior record of them may survive either.
+            prior_subset.remove(&skills_leaf);
+        }
         config_obj.insert(
             "prior".to_string(),
             Json::Object(state::encode_values(&prior_subset)),
@@ -2079,12 +2116,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             } else {
                 None
             };
-        if planned_config_delete || replace_restore == Some(None) {
-            // This run deleted the config file, so no recorded
-            // skills-root ownership describes any live config: keeping
-            // the record in the retained partial manifest would let a
-            // retry withdraw a user entry that happens to match a
-            // stale record.
+        if planned_config_delete || replace_restore == Some(None) || !config_present {
+            // This run deleted the config file, or it was already
+            // absent before this removal, so no recorded skills-root
+            // ownership describes any live config: keeping the record
+            // in the retained partial manifest would let a retry
+            // withdraw a user entry that happens to match a stale
+            // record.
             manifest_obj.remove("config_skill_dirs");
         } else if skill_dirs_restored {
             // Generic key restoration already reconciled the
