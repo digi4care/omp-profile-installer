@@ -948,6 +948,24 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // `config_replace.backup_skill_dirs`), so a pre-existing user
     // registration identical to a requested root survives while an
     // installer-registered root the backup carried is not resurrected.
+    //
+    // Exception: generic key restoration above already reconciled the
+    // skills.customDirectories leaf back to the user's pre-install
+    // value (directly or through a restored `skills` ancestor). The
+    // planned text then holds only the user's own registrations — any
+    // owned root present there is a pre-existing user entry, not an
+    // installer occurrence — so the withdrawal must not touch it, and
+    // the ownership record is discharged with the restoration below
+    // instead of lingering in a retained partial manifest.
+    let skills_leaf: PathKey = vec![
+        skilldirs::SKILLS_KEY.to_string(),
+        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
+    ];
+    let skill_dirs_restored = restored_keys
+        .iter()
+        .map(|(parts, _)| parts)
+        .chain(deleted_keys.iter())
+        .any(|parts| skills_leaf.starts_with(parts));
     let mut removed_skill_dirs: Vec<String> = Vec::new();
     let backup_skill_scrub_pending = match &backup_skill_dirs {
         Some(recorded) => !recorded.is_empty(),
@@ -955,7 +973,10 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         // record means no backup ownership.
         None => false,
     };
-    if (!owned_skill_dirs.is_empty() || backup_skill_scrub_pending) && config_usable {
+    if (!owned_skill_dirs.is_empty() || backup_skill_scrub_pending)
+        && config_usable
+        && !skill_dirs_restored
+    {
         // The text removal will actually leave in place: nothing when
         // the whole config is deleted (the plans above win), the
         // key-restored plan when one exists, else the replace-mode
@@ -1994,6 +2015,14 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             // the record in the retained partial manifest would let a
             // retry withdraw a user entry that happens to match a
             // stale record.
+            manifest_obj.remove("config_skill_dirs");
+        } else if skill_dirs_restored {
+            // Generic key restoration already reconciled the
+            // skills.customDirectories leaf back to the pre-install
+            // value, discharging this ownership even though the
+            // removal stays partial for other keys: keeping the record
+            // would let a retry withdraw a pre-existing user
+            // registration the restoration preserved.
             manifest_obj.remove("config_skill_dirs");
         } else if let Some(remaining) = skill_dirs_after_restore {
             if remaining.is_empty() {
