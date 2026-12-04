@@ -424,13 +424,14 @@ fn sibling_owned_skill_dirs(
 /// Replace mode swaps the whole active config for the verbatim profile
 /// bytes, so every config key a sibling alias owns — disjoint from this
 /// profile's config or not — is overwritten or removed. The same holds
-/// for extension entries a sibling registered: the replacement bytes
-/// never carry them, so the swap would discard the sibling's
-/// registration. Fail closed; merge mode is the way to share a config
-/// between aliases.
+/// for extension entries and external skills roots a sibling registered:
+/// the replacement bytes never carry them, so the swap would discard the
+/// sibling's registration. Fail closed; merge mode is the way to share a
+/// config between aliases.
 fn refuse_replace_over_sibling_ownership(
     cross_alias: &registry::CrossAliasOwnership,
     sibling_extensions: &BTreeMap<String, String>,
+    sibling_skill_dirs: &BTreeMap<String, String>,
     agent_dir: &Path,
 ) -> Result<(), CliError> {
     if let Some((leaf, owner)) = cross_alias.config_installed.iter().next() {
@@ -446,6 +447,15 @@ fn refuse_replace_over_sibling_ownership(
     if let Some((entry, owner)) = sibling_extensions.iter().next() {
         return Err(CliError::Usage(format!(
             "refusing to install: config extension '{entry}' is already managed \
+             by install ID '{owner}' for {}; --config-replace replaces the \
+             whole active config and would remove it (use --config-merge to \
+             share the config, or remove that install first)",
+            agent_dir.display()
+        )));
+    }
+    if let Some((dir, owner)) = sibling_skill_dirs.iter().next() {
+        return Err(CliError::Usage(format!(
+            "refusing to install: extra skills dir '{dir}' is already managed \
              by install ID '{owner}' for {}; --config-replace replaces the \
              whole active config and would remove it (use --config-merge to \
              share the config, or remove that install first)",
@@ -478,7 +488,13 @@ pub fn preflight_replace_ownership(
     }
     let cross_alias = registry::cross_alias_ownership(state_anchor, agent_dir, manifest_path)?;
     let sibling_extensions = sibling_owned_extensions(state_anchor, agent_dir, manifest_path)?;
-    refuse_replace_over_sibling_ownership(&cross_alias, &sibling_extensions, agent_dir)
+    let sibling_skill_dirs = sibling_owned_skill_dirs(state_anchor, agent_dir, manifest_path)?;
+    refuse_replace_over_sibling_ownership(
+        &cross_alias,
+        &sibling_extensions,
+        &sibling_skill_dirs,
+        agent_dir,
+    )
 }
 
 /// Read-only preflight for package-owned extension declarations. Update
@@ -1983,6 +1999,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 refuse_replace_over_sibling_ownership(
                     &cross_alias,
                     &sibling_extensions,
+                    &sibling_skill_dirs,
                     &agent_dir,
                 )?;
                 planned_replace = Some(raw.clone());
@@ -2682,12 +2699,17 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // the CLI-owned roots are withdrawn. A created config whose recorded
     // root entry still says "empty" is corrected the same way: the CLI
     // roots make it non-empty, and the leaf-level record above drives
-    // its removal.
+    // its removal. A candidate-mode reinstall that appended roots into
+    // an existing tracked config records the resulting active leaf the
+    // same way — resolved from the text the run leaves in place, since
+    // that config also carries the user's own entries.
     if let Some(owned) = &config_skill_dirs_owned
         && !owned.is_empty()
         && (config_created_by_run
             || config_refreshed_by_run
-            || matches!(opts.config_mode, ConfigMode::Merge { .. }))
+            || matches!(opts.config_mode, ConfigMode::Merge { .. })
+            || (matches!(opts.config_mode, ConfigMode::Candidate)
+                && !skill_dir_additions.is_empty()))
     {
         let skills_leaf = vec![
             skilldirs::SKILLS_KEY.to_string(),
@@ -2697,9 +2719,31 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             || config_refreshed_by_run
             || installed_values.contains_key(&skills_leaf)
         {
-            let mut entries: Vec<Value> = match value::resolve_path(&package_model, &skills_leaf) {
-                Some(Value::Seq(items)) => items.clone(),
-                _ => Vec::new(),
+            let candidate_in_place = matches!(opts.config_mode, ConfigMode::Candidate)
+                && !config_created_by_run
+                && !config_refreshed_by_run;
+            let mut entries: Vec<Value> = if candidate_in_place {
+                // The run edited the user's existing config in place, so
+                // the installed value is the leaf the active config
+                // actually ends with — the user's entries plus the
+                // appended owned roots — not the package's list. An
+                // append always plans an active-config rewrite in
+                // candidate mode, so the resulting text exists.
+                let bytes = merged_bytes
+                    .as_deref()
+                    .or(original_config.as_deref())
+                    .expect("appended roots imply a planned active-config rewrite");
+                let doc = yamlwork::parse_config(bytes, &what)?;
+                let model = yamlwork::model_of(&doc, &what)?;
+                match value::resolve_path(&model, &skills_leaf) {
+                    Some(Value::Seq(items)) => items.clone(),
+                    _ => Vec::new(),
+                }
+            } else {
+                match value::resolve_path(&package_model, &skills_leaf) {
+                    Some(Value::Seq(items)) => items.clone(),
+                    _ => Vec::new(),
+                }
             };
             for dir in owned {
                 if !entries
