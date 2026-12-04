@@ -1013,6 +1013,14 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         .chain(deleted_keys.iter())
         .any(|parts| skills_leaf.starts_with(parts));
     let mut removed_skill_dirs: Vec<String> = Vec::new();
+    // Recorded roots a successful reconciliation found already absent
+    // from the text it examined (the live config, the key-restoration
+    // plan, or the replace-mode backup about to be restored):
+    // ownership of a root the reconciled text does not carry is stale,
+    // so these are discharged alongside the withdrawn ones — keeping
+    // them in a retained partial manifest would let a retry withdraw a
+    // registration the user adds at such a path later.
+    let mut absent_skill_dirs: Vec<String> = Vec::new();
     let backup_skill_scrub_pending = match &backup_skill_dirs {
         Some(recorded) => !recorded.is_empty(),
         // No legacy combined record exists for skills roots: a missing
@@ -1077,11 +1085,33 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     }
                     removals
                 };
+                // Recorded roots the reconciled text does not carry
+                // withdraw nothing, but their ownership is stale all
+                // the same: discharge them together with the withdrawn
+                // roots so a retained partial manifest cannot make a
+                // retry withdraw a user registration later added at
+                // the same path.
+                let absent: Vec<String> = if editing_backup {
+                    match &backup_skill_dirs {
+                        Some(recorded) => recorded
+                            .iter()
+                            .filter(|entry| !present.contains(entry))
+                            .cloned()
+                            .collect(),
+                        None => Vec::new(),
+                    }
+                } else {
+                    owned_skill_dirs
+                        .iter()
+                        .filter(|entry| !present.contains(entry))
+                        .cloned()
+                        .collect()
+                };
                 if removals.is_empty() {
-                    return Ok(None);
+                    return Ok((None, absent));
                 }
                 let text = skilldirs::edit_config_custom_dirs(&doc, &model, &removals, &[], &what)?;
-                Ok(Some((text, removals)))
+                Ok((Some((text, removals)), absent))
             })();
             // Whether the pass above reconciled the live config's leaf:
             // every installer-owned entry the tracking recorded is now
@@ -1090,33 +1120,35 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             // reconciles nothing.
             let reconciled = matches!(&planned, Ok(_));
             match planned {
-                Ok(Some((text, removals))) => {
-                    removed_skill_dirs = if editing_backup {
-                        // The scrubbed backup's own record is
-                        // discharged: every scrubbed occurrence leaves
-                        // the retained ownership, including roots the
-                        // active `config_skill_dirs` never carried.
-                        // Recording only the active share would let a
-                        // retry withdraw a surviving user duplicate
-                        // from the restored backup.
-                        removals.clone()
-                    } else {
-                        // Only the CLI-owned record is updated below;
-                        // tracked-owned entries were never in
-                        // `config_skill_dirs`.
-                        removals
-                            .iter()
-                            .filter(|entry| owned_skill_dirs.contains(entry))
-                            .cloned()
-                            .collect()
-                    };
-                    if editing_backup {
-                        replace_restore = Some(Some(text.into_bytes()));
-                    } else {
-                        planned_config_text = Some(text);
+                Ok((planned_edit, absent)) => {
+                    absent_skill_dirs = absent;
+                    if let Some((text, removals)) = planned_edit {
+                        removed_skill_dirs = if editing_backup {
+                            // The scrubbed backup's own record is
+                            // discharged: every scrubbed occurrence leaves
+                            // the retained ownership, including roots the
+                            // active `config_skill_dirs` never carried.
+                            // Recording only the active share would let a
+                            // retry withdraw a surviving user duplicate
+                            // from the restored backup.
+                            removals.clone()
+                        } else {
+                            // Only the CLI-owned record is updated below;
+                            // tracked-owned entries were never in
+                            // `config_skill_dirs`.
+                            removals
+                                .iter()
+                                .filter(|entry| owned_skill_dirs.contains(entry))
+                                .cloned()
+                                .collect()
+                        };
+                        if editing_backup {
+                            replace_restore = Some(Some(text.into_bytes()));
+                        } else {
+                            planned_config_text = Some(text);
+                        }
                     }
                 }
-                Ok(None) => {}
                 // A dry-run degrades to reporting the key restoration
                 // only; a real removal fails before any mutation.
                 Err(_) if opts.dry_run => {}
@@ -2112,6 +2144,15 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         remaining.remove(index);
                     }
                 }
+                // Roots the scrub found already absent from the
+                // restored backup leave the retained record with the
+                // scrubbed ones: the restored config does not carry
+                // them, so a retry must not treat them as owned.
+                for absent in &absent_skill_dirs {
+                    if let Some(index) = remaining.iter().position(|entry| entry == absent) {
+                        remaining.remove(index);
+                    }
+                }
                 Some(remaining)
             } else {
                 None
@@ -2141,13 +2182,18 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     Json::Array(remaining.into_iter().map(Json::String).collect()),
                 );
             }
-        } else if !removed_skill_dirs.is_empty()
+        } else if (!removed_skill_dirs.is_empty() || !absent_skill_dirs.is_empty())
             && let Some(Json::Array(items)) = manifest_obj.get_mut("config_skill_dirs")
         {
-            for withdrawn in &removed_skill_dirs {
+            // Withdrawn roots and roots the reconciliation found
+            // already absent both leave the ownership record: a retry
+            // must withdraw neither a registration this run removed
+            // nor one the user adds at a path the installer no longer
+            // occupies.
+            for discharged in removed_skill_dirs.iter().chain(absent_skill_dirs.iter()) {
                 if let Some(index) = items
                     .iter()
-                    .position(|item| item.as_str() == Some(withdrawn.as_str()))
+                    .position(|item| item.as_str() == Some(discharged.as_str()))
                 {
                     items.remove(index);
                 }

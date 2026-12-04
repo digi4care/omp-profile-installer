@@ -2112,8 +2112,40 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 let installed = existing_installed_values[parts]
                     .clone()
                     .unwrap_or(Value::Null);
-                if value::resolve_path(&user_model, parts) != Some(&installed) {
-                    continue;
+                let live = value::resolve_path(&user_model, parts);
+                if live != Some(&installed) {
+                    // Sibling-owned skills roots ride in the live list
+                    // without belonging to this install's recorded
+                    // baseline (they stay out of `installed`, and the
+                    // post-pass below re-appends them after the
+                    // restore): discount them before reading the
+                    // divergence as a user edit, or dropping the
+                    // skills leaf would strand this install's stale
+                    // roots while the new baseline no longer owns
+                    // them. A genuine user edit still diverges once
+                    // the sibling roots are out of the comparison.
+                    let sibling_only_divergence = *parts == skills_leaf
+                        && !sibling_skill_dirs.is_empty()
+                        && match live {
+                            Some(Value::Seq(items)) => {
+                                let discounted: Vec<Value> = items
+                                    .iter()
+                                    .filter(|item| match item {
+                                        Value::Str(text) => {
+                                            !sibling_skill_dirs.contains_key(text)
+                                        }
+                                        _ => true,
+                                    })
+                                    .cloned()
+                                    .collect();
+                                discounted.len() != items.len()
+                                    && Value::Seq(discounted) == installed
+                            }
+                            _ => false,
+                        };
+                    if !sibling_only_divergence {
+                        continue;
+                    }
                 }
                 match prior_values.get(parts) {
                     Some(Some(prior)) => dropped_restore.push((parts.clone(), prior.clone())),
@@ -2406,6 +2438,14 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // covers them (removal's tracked share subtracts the recorded
     // prior value) and they must not also become CLI-owned.
     let mut skill_dir_prior_covered: Vec<String> = Vec::new();
+    // The extra occurrences of a prior-covered root the merge top-up
+    // below re-appends are the user's own registrations, not CLI-owned
+    // ones. The recorded `installed` baseline must include them — the
+    // generic `prior` value already carries them — or the baseline
+    // diverges from the leaf the active config actually holds and
+    // remove's edited-config detection skips the prior restoration
+    // that returns the user's other roots.
+    let mut skill_dir_user_covered: Vec<String> = Vec::new();
     if !desired_skill_dirs.is_empty()
         || !previous_owned_skill_dirs.is_empty()
         || (!sibling_skill_dirs.is_empty() && matches!(opts.config_mode, ConfigMode::Merge { .. }))
@@ -2505,6 +2545,25 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             // They are not this install's ownership and stay out of
             // `config_skill_dirs`.
             let mut append = skill_dir_additions.clone();
+            // The graft dropped every live occurrence of a restored
+            // root, not just the one its addition puts back: top each
+            // prior-covered root up to the pre-run config's occurrence
+            // count so a duplicate the user added independently keeps
+            // its own registration beside the restored occurrence —
+            // exactly like the sibling-owned roots below. The extra
+            // occurrences are the user's own registrations, covered by
+            // the same generic `installed`/`prior` tracking as the
+            // first, so they stay out of `config_skill_dirs` too.
+            for dir in &skill_dir_prior_covered {
+                let live = existing_skill_dirs
+                    .iter()
+                    .filter(|entry| entry.as_str() == dir.as_str())
+                    .count();
+                for _ in 1..live {
+                    append.push(dir.clone());
+                    skill_dir_user_covered.push(dir.clone());
+                }
+            }
             let mut carried: BTreeMap<&str, usize> = BTreeMap::new();
             for dir in &sibling_carry {
                 *carried.entry(dir.as_str()).or_insert(0) += 1;
@@ -2929,6 +2988,15 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 {
                     entries.push(Value::Str(dir.clone()));
                 }
+            }
+            // The merge top-up re-appended the user's own duplicate
+            // occurrences of prior-covered roots; the recorded baseline
+            // must include them so it equals the leaf the active config
+            // actually holds. They stay out of `config_skill_dirs`: the
+            // recorded prior value already carries them, so removal's
+            // tracked share subtracts them and never withdraws them.
+            for dir in &skill_dir_user_covered {
+                entries.push(Value::Str(dir.clone()));
             }
             installed_values.insert(skills_leaf, Some(Value::Seq(entries)));
             if config_created_by_run || config_refreshed_by_run {
