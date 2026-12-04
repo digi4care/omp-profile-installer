@@ -66,13 +66,23 @@ use crate::source::{ProfileSource, SourceCheckout};
 /// referenced by the registry (the same bound `update.rs` uses).
 const CACHE_KEEP_UNREFERENCED: usize = 10;
 
+/// Root `--help` epilogue: where to install the authoring skill and where
+/// to read about scopes, re-run updates, and manual removal.
+const ROOT_AFTER_HELP: &str = "Authoring skill — install or update:
+  omp-profile install --authoring-skill --scope project
+  omp-profile install --authoring-skill --scope global
+Re-running the same command updates it when a newer skill version is available.
+Guide (including scope and manual removal):
+  https://github.com/digi4care/omp-profile-installer/blob/main/docs/installer-guide.md#the-authoring-skill---authoring-skill";
+
 /// Install and manage OMP profile packages.
 #[derive(Parser)]
 #[command(
     name = "omp-profile",
     version,
     about = "Install and manage OMP profile packages",
-    long_about = None
+    long_about = None,
+    after_help = ROOT_AFTER_HELP
 )]
 struct Cli {
     #[command(subcommand)]
