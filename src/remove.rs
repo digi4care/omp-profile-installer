@@ -1001,8 +1001,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 if removals.is_empty() {
                     return Ok(None);
                 }
-                let text =
-                    skilldirs::edit_config_custom_dirs(&doc, &model, &removals, &[], &what)?;
+                let text = skilldirs::edit_config_custom_dirs(&doc, &model, &removals, &[], &what)?;
                 Ok(Some((text, removals)))
             })();
             match planned {
@@ -1066,14 +1065,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         // must not drop.
                         (key == extensions::EXTENSIONS_KEY
                             && matches!(value, Value::Seq(items) if items.is_empty()))
-                            || (key == skilldirs::SKILLS_KEY
-                                && match value {
-                                    Value::Map(entries) => entries.iter().all(|(key, value)| {
-                                        key == skilldirs::CUSTOM_DIRECTORIES_KEY
-                                            && matches!(value, Value::Seq(items) if items.is_empty())
-                                    }),
-                                    _ => false,
-                                })
+                            || (key == skilldirs::SKILLS_KEY && match value {
+                                Value::Map(entries) => entries.iter().all(|(key, value)| {
+                                    key == skilldirs::CUSTOM_DIRECTORIES_KEY
+                                        && matches!(value, Value::Seq(items) if items.is_empty())
+                                }),
+                                _ => false,
+                            })
                     }) =>
                 {
                     Ok(true)

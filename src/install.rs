@@ -2428,13 +2428,8 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let doc = yamlwork::parse_config(b"skills:\n  customDirectories:\n", &what)?;
             let model = yamlwork::model_of(&doc, &what)?;
             skill_dir_additions = requested_skill_dirs.clone();
-            let edited = skilldirs::edit_config_custom_dirs(
-                &doc,
-                &model,
-                &[],
-                &skill_dir_additions,
-                &what,
-            )?;
+            let edited =
+                skilldirs::edit_config_custom_dirs(&doc, &model, &[], &skill_dir_additions, &what)?;
             merged_bytes = Some(edited.into_bytes());
             // The installer created this config outright, so remove
             // restores the original absence once the registration is
