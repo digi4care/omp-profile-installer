@@ -267,6 +267,11 @@ pub fn timestamp() -> String {
 /// Expand a leading `~` to `$HOME`.
 pub fn expanduser(path: &Path) -> PathBuf {
     let text = path.as_os_str().to_string_lossy();
+    if text == "~"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home);
+    }
     if let Some(rest) = text.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
     {

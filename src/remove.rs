@@ -1066,10 +1066,16 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         (key == extensions::EXTENSIONS_KEY
                             && matches!(value, Value::Seq(items) if items.is_empty()))
                             || (key == skilldirs::SKILLS_KEY && match value {
-                                Value::Map(entries) => entries.iter().all(|(key, value)| {
-                                    key == skilldirs::CUSTOM_DIRECTORIES_KEY
-                                        && matches!(value, Value::Seq(items) if items.is_empty())
-                                }),
+                                // Installer residue is exactly the
+                                // emptied list under `customDirectories`;
+                                // an empty `skills` mapping (e.g. a
+                                // user-added `skills: {}`) holds no
+                                // residue and is user content.
+                                Value::Map(entries) => !entries.is_empty()
+                                    && entries.iter().all(|(key, value)| {
+                                        key == skilldirs::CUSTOM_DIRECTORIES_KEY
+                                            && matches!(value, Value::Seq(items) if items.is_empty())
+                                    }),
                                 _ => false,
                             })
                     }) =>
@@ -1939,7 +1945,13 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             } else {
                 None
             };
-        if let Some(remaining) = ownership_after_restore {
+        if planned_config_delete || replace_restore == Some(None) {
+            // This run deleted the config file, so no recorded extension
+            // ownership describes any live config: keeping the record in
+            // the retained partial manifest would let a retry withdraw a
+            // user entry that happens to match a stale record.
+            manifest_obj.remove("config_extensions");
+        } else if let Some(remaining) = ownership_after_restore {
             if remaining.is_empty() {
                 manifest_obj.remove("config_extensions");
             } else {
@@ -1976,7 +1988,14 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             } else {
                 None
             };
-        if let Some(remaining) = skill_dirs_after_restore {
+        if planned_config_delete || replace_restore == Some(None) {
+            // This run deleted the config file, so no recorded
+            // skills-root ownership describes any live config: keeping
+            // the record in the retained partial manifest would let a
+            // retry withdraw a user entry that happens to match a
+            // stale record.
+            manifest_obj.remove("config_skill_dirs");
+        } else if let Some(remaining) = skill_dirs_after_restore {
             if remaining.is_empty() {
                 manifest_obj.remove("config_skill_dirs");
             } else {
