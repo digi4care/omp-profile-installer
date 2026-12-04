@@ -29,6 +29,7 @@ use crate::install::{
 };
 use crate::profile;
 use crate::registry;
+use crate::skilldirs;
 use crate::state;
 use crate::symlinks;
 use crate::value::{self, Value};
@@ -789,6 +790,62 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         Some(pending) => pending,
         None => &owned_extensions,
     };
+    // External skills roots an install registered in the active
+    // config's `skills.customDirectories` are recorded in
+    // `config_skill_dirs` and withdrawn exactly like extension entries:
+    // one occurrence per recorded entry still present, never a package
+    // or user entry. The feature has no legacy manifest shape, so a
+    // missing key simply means no ownership. A malformed record fails
+    // closed exactly like a malformed extension record.
+    let owned_skill_dirs: Vec<String> = match manifest.get("config_skill_dirs") {
+        None => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    CliError::Manifest(
+                        "ownership manifest 'config_skill_dirs' must be a list of \
+                         strings; repair the manifest by hand"
+                            .to_string(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "ownership manifest 'config_skill_dirs' must be a list of strings; \
+                 repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
+    let backup_skill_dirs: Option<Vec<String>> = match manifest
+        .get("config_replace")
+        .and_then(|section| section.get("backup_skill_dirs"))
+    {
+        None => None,
+        Some(Json::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_string).ok_or_else(|| {
+                        CliError::Manifest(
+                            "ownership manifest 'config_replace.backup_skill_dirs' must \
+                             be a list of strings; repair the manifest by hand"
+                                .to_string(),
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "ownership manifest 'config_replace.backup_skill_dirs' must be a list \
+                 of strings; repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
     let mut removed_extensions: Vec<String> = Vec::new();
     let mut planned_config_text = planned_config_text;
     let backup_scrub_pending = match &backup_extensions {
@@ -884,6 +941,88 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
     }
 
+    // Same withdrawal for external skills roots: one occurrence per
+    // recorded entry still present in the text removal will leave in
+    // place. A replace-mode backup is scrubbed only of the occurrences
+    // the backup actually held (recorded in
+    // `config_replace.backup_skill_dirs`), so a pre-existing user
+    // registration identical to a requested root survives while an
+    // installer-registered root the backup carried is not resurrected.
+    let mut removed_skill_dirs: Vec<String> = Vec::new();
+    let backup_skill_scrub_pending = match &backup_skill_dirs {
+        Some(recorded) => !recorded.is_empty(),
+        // No legacy combined record exists for skills roots: a missing
+        // record means no backup ownership.
+        None => false,
+    };
+    if (!owned_skill_dirs.is_empty() || backup_skill_scrub_pending) && config_usable {
+        // The text removal will actually leave in place: nothing when
+        // the whole config is deleted (the plans above win), the
+        // key-restored plan when one exists, else the replace-mode
+        // backup about to be restored, else the live config.
+        let (base, editing_backup) = if planned_config_delete || replace_restore == Some(None) {
+            (None, false)
+        } else if let Some(text) = &planned_config_text {
+            (Some(text.clone().into_bytes()), false)
+        } else if let Some(Some(backup)) = &replace_restore {
+            (Some(backup.clone()), true)
+        } else {
+            (original_config.clone(), false)
+        };
+        if let Some(bytes) = base {
+            let what = format!("config '{}'", config_path.display());
+            let planned = (|| {
+                let doc = yamlwork::parse_config(&bytes, &what)?;
+                let model = yamlwork::model_of(&doc, &what)?;
+                let present = skilldirs::custom_dir_entries(&model, &what)?;
+                // Withdraw one occurrence per recorded entry still
+                // present. The replace-mode backup is scrubbed only of
+                // the occurrences the backup actually held; every other
+                // text is scrubbed of the full active ownership. In
+                // both cases an entry absent from the text withdraws
+                // nothing, so a user registration identical to a
+                // requested root survives.
+                let removals: Vec<String> = if editing_backup {
+                    match &backup_skill_dirs {
+                        Some(recorded) => recorded
+                            .iter()
+                            .filter(|entry| present.contains(entry))
+                            .cloned()
+                            .collect(),
+                        None => Vec::new(),
+                    }
+                } else {
+                    owned_skill_dirs
+                        .iter()
+                        .filter(|entry| present.contains(entry))
+                        .cloned()
+                        .collect()
+                };
+                if removals.is_empty() {
+                    return Ok(None);
+                }
+                let text =
+                    skilldirs::edit_config_custom_dirs(&doc, &model, &removals, &[], &what)?;
+                Ok(Some((text, removals)))
+            })();
+            match planned {
+                Ok(Some((text, removals))) => {
+                    removed_skill_dirs = removals;
+                    if editing_backup {
+                        replace_restore = Some(Some(text.into_bytes()));
+                    } else {
+                        planned_config_text = Some(text);
+                    }
+                }
+                Ok(None) => {}
+                // A dry-run degrades to reporting the key restoration
+                // only; a real removal fails before any mutation.
+                Err(_) if opts.dry_run => {}
+                Err(exc) => return Err(exc),
+            }
+        }
+    }
+
     // Withdrawing the last owned extension entry can empty a config the
     // installer created outright: candidate mode created it with only
     // the package's extensions, so there are no recorded key values to
@@ -920,12 +1059,21 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                 Ok(Value::Map(entries))
                     if entries.iter().all(|(key, value)| {
                         // The only residue a withdrawal can leave
-                        // behind is the emptied extension list; any
+                        // behind is the emptied extension list or an
+                        // emptied skills-directory registration; any
                         // other surviving key — even one mapping to an
                         // empty map — is user content the deletion
                         // must not drop.
-                        key == extensions::EXTENSIONS_KEY
-                            && matches!(value, Value::Seq(items) if items.is_empty())
+                        (key == extensions::EXTENSIONS_KEY
+                            && matches!(value, Value::Seq(items) if items.is_empty()))
+                            || (key == skilldirs::SKILLS_KEY
+                                && match value {
+                                    Value::Map(entries) => entries.iter().all(|(key, value)| {
+                                        key == skilldirs::CUSTOM_DIRECTORIES_KEY
+                                            && matches!(value, Value::Seq(items) if items.is_empty())
+                                    }),
+                                    _ => false,
+                                })
                     }) =>
                 {
                     Ok(true)
@@ -1036,6 +1184,9 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
         for entry in &removed_extensions {
             out.push(format!("  would remove config extension: {entry}"));
+        }
+        for entry in &removed_skill_dirs {
+            out.push(format!("  would remove extra skills dir: {entry}"));
         }
         if planned_config_delete {
             out.push(format!("  would remove: {}", yamlwork::CONFIG_NAME));
@@ -1803,6 +1954,43 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             && let Some(Json::Array(items)) = manifest_obj.get_mut("config_extensions")
         {
             for withdrawn in &removed_extensions {
+                if let Some(index) = items
+                    .iter()
+                    .position(|item| item.as_str() == Some(withdrawn.as_str()))
+                {
+                    items.remove(index);
+                }
+            }
+        }
+        // The same ownership bookkeeping for external skills roots
+        // withdrawn during this run: a restored backup carries only its
+        // own scrubbed record forward, otherwise the withdrawn entries
+        // leave the active ownership record.
+        let skill_dirs_after_restore: Option<Vec<String>> =
+            if replace_restore.is_some() && planned_config_text.is_none() {
+                let mut remaining = backup_skill_dirs.clone().unwrap_or_default();
+                for withdrawn in &removed_skill_dirs {
+                    if let Some(index) = remaining.iter().position(|entry| entry == withdrawn) {
+                        remaining.remove(index);
+                    }
+                }
+                Some(remaining)
+            } else {
+                None
+            };
+        if let Some(remaining) = skill_dirs_after_restore {
+            if remaining.is_empty() {
+                manifest_obj.remove("config_skill_dirs");
+            } else {
+                manifest_obj.insert(
+                    "config_skill_dirs".to_string(),
+                    Json::Array(remaining.into_iter().map(Json::String).collect()),
+                );
+            }
+        } else if !removed_skill_dirs.is_empty()
+            && let Some(Json::Array(items)) = manifest_obj.get_mut("config_skill_dirs")
+        {
+            for withdrawn in &removed_skill_dirs {
                 if let Some(index) = items
                     .iter()
                     .position(|item| item.as_str() == Some(withdrawn.as_str()))

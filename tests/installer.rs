@@ -2412,6 +2412,12 @@ fn install_and_remove_help_expose_target_skills_and_dry_run_flags() {
                 "{command_name} help omitted {flag}:\n{help}"
             );
         }
+        if command_name == "install" {
+            assert!(
+                help.contains("--extra-skills-dir") && help.contains("repeatable"),
+                "install help omitted the repeatable --extra-skills-dir option:\n{help}"
+            );
+        }
     }
 }
 
@@ -3642,6 +3648,860 @@ fn run_cli_without_agent_dir(temp: &TestDir, args: &[&str]) -> Output {
         .expect("failed to execute omp-profile")
 }
 
+#[test]
+fn install_repeated_extra_skills_dirs_register_in_active_config_and_publish_candidate() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+
+    let existing = temp.0.join("existing-custom-skills");
+    let extra_one = temp.0.join("extra-skills-one");
+    let extra_two = temp.0.join("extra-skills-two");
+    for path in [&existing, &extra_one, &extra_two] {
+        fs::create_dir_all(path).expect("failed to create custom skills directory");
+    }
+
+    let existing_path = existing.to_str().expect("test path is not UTF-8");
+    let extra_one_path = extra_one.to_str().expect("test path is not UTF-8");
+    let extra_two_path = extra_two.to_str().expect("test path is not UTF-8");
+    fs::write(
+        agent_dir.join("config.yml"),
+        format!("skills:\n  customDirectories:\n    - {existing_path}\n"),
+    )
+    .expect("failed to seed active config");
+
+    let package_config = "profile:\n  value: candidate\n";
+    let source = local_profile_source(&temp, package_config, &[]);
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--extra-skills-dir",
+            extra_one_path,
+            "--extra-skills-dir",
+            extra_two_path,
+        ],
+    );
+    assert_success(&installed);
+
+    let active_config =
+        fs::read_to_string(agent_dir.join("config.yml")).expect("active config disappeared");
+    for (path, description) in [
+        (existing_path, "pre-existing custom skills directory"),
+        (extra_one_path, "first extra skills directory"),
+        (extra_two_path, "second extra skills directory"),
+    ] {
+        assert!(
+            active_config.contains(path),
+            "active config omitted {description} ({path}):\n{active_config}"
+        );
+    }
+    assert_eq!(
+        fs::read(agent_dir.join("config.yml.new")).expect("package config candidate was not published"),
+        package_config.as_bytes(),
+        "default install did not leave package config as the candidate"
+    );
+}
+
+#[test]
+fn extra_skills_dirs_reinstall_adds_paths_and_remove_preserves_user_entries() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+
+    let existing = temp.0.join("existing-custom-skills");
+    let user = temp.0.join("user-custom-skills");
+    let already_registered = temp.0.join("same-as-cli-root");
+    let extra_one = temp.0.join("extra-skills-one");
+    let extra_two = temp.0.join("extra-skills-two");
+    for path in [&existing, &user, &already_registered, &extra_one, &extra_two] {
+        fs::create_dir_all(path).expect("failed to create custom skills directory");
+    }
+
+    let existing_path = existing.to_str().expect("test path is not UTF-8");
+    let user_path = user.to_str().expect("test path is not UTF-8");
+    let already_registered_path = already_registered
+        .to_str()
+        .expect("test path is not UTF-8");
+    let extra_one_path = extra_one.to_str().expect("test path is not UTF-8");
+    let extra_two_path = extra_two.to_str().expect("test path is not UTF-8");
+    let original_config = format!(
+        "local: keep\nskills:\n  customDirectories:\n    - {existing_path}\n    - {user_path}\n    - {already_registered_path}\n"
+    );
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, &original_config).expect("failed to seed active config");
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+
+    let first = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-lifecycle",
+            "--extra-skills-dir",
+            already_registered_path,
+            "--extra-skills-dir",
+            extra_one_path,
+        ],
+    );
+    assert_success(&first);
+    let after_first = fs::read_to_string(&active_config).expect("active config disappeared");
+    assert_eq!(
+        after_first.matches(already_registered_path).count(),
+        1,
+        "install duplicated a pre-existing identical root:\n{after_first}"
+    );
+    assert_eq!(
+        after_first.matches(extra_one_path).count(),
+        1,
+        "install did not register the first owned root exactly once:\n{after_first}"
+    );
+
+    let second = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-lifecycle",
+            "--extra-skills-dir",
+            extra_two_path,
+        ],
+    );
+    assert_success(&second);
+    let after_second = fs::read_to_string(&active_config).expect("active config disappeared");
+    for path in [
+        existing_path,
+        user_path,
+        already_registered_path,
+        extra_one_path,
+        extra_two_path,
+    ] {
+        assert_eq!(
+            after_second.matches(path).count(),
+            1,
+            "reinstall lost or duplicated {path}:\n{after_second}"
+        );
+    }
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", "extra-dir-lifecycle"]);
+    assert_success(&removed);
+    assert_eq!(
+        fs::read(&active_config).expect("remove deleted the user config"),
+        original_config.as_bytes(),
+        "remove did not withdraw only this install's roots"
+    );
+}
+
+#[test]
+fn extra_skills_dirs_update_reasserts_owned_roots_after_config_edits() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+
+    let user_root = temp.0.join("user-skills");
+    let extra_root = temp.0.join("owned-skills");
+    fs::create_dir_all(&user_root).expect("failed to create user skills root");
+    fs::create_dir_all(&extra_root).expect("failed to create owned skills root");
+    let user_root_path = user_root.to_str().expect("test path is not UTF-8");
+    let extra_root_path = extra_root.to_str().expect("test path is not UTF-8");
+    fs::write(&active_config, "local: initial\n").expect("failed to seed active config");
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-update",
+            "--extra-skills-dir",
+            extra_root_path,
+        ],
+    );
+    assert_success(&installed);
+
+    fs::write(
+        &active_config,
+        format!(
+            "local: user-edited\nskills:\n  customDirectories:\n    - {user_root_path}\n"
+        ),
+    )
+    .expect("failed to simulate user config edits");
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &["update", "--install-id", "extra-dir-update", "--config-merge"],
+    );
+    assert_success(&updated);
+
+    let after_update =
+        fs::read_to_string(&active_config).expect("update deleted active config");
+    assert_eq!(
+        after_update.matches(extra_root_path).count(),
+        1,
+        "update did not reassert its owned root exactly once:\n{after_update}"
+    );
+    assert!(
+        after_update.contains(user_root_path) && after_update.contains("local: user-edited"),
+        "update dropped user config edits:\n{after_update}"
+    );
+}
+
+#[test]
+fn extra_skills_dir_relative_path_is_rejected_before_target_or_state_mutation() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let original_config = b"local: unchanged\n";
+    fs::write(&active_config, original_config).expect("failed to seed active config");
+    let source = local_profile_source(
+        &temp,
+        "package: true\n",
+        &[("agents/managed.md", b"package-owned file\n")],
+    );
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let agent_arg = agent_dir.to_str().expect("agent path is not UTF-8");
+    let relative_root = "relative-extra-skills-root";
+
+    let mut command = cli_command(&temp, &temp.0);
+    command.args([
+        "install",
+        "--profile",
+        PROFILE,
+        "--source",
+        source_arg,
+        "--agent-dir",
+        agent_arg,
+        "--extra-skills-dir",
+        relative_root,
+    ]);
+    let output = command.output().expect("failed to execute omp-profile");
+    assert!(
+        !output.status.success(),
+        "install accepted a relative --extra-skills-dir"
+    );
+    let diagnostics = output_text(&output);
+    assert!(
+        diagnostics.contains("--extra-skills-dir") && diagnostics.contains("absolute"),
+        "relative-path refusal was not actionable:\n{diagnostics}"
+    );
+    assert_eq!(
+        fs::read(&active_config).expect("active config disappeared"),
+        original_config
+    );
+    assert!(!agent_dir.join("agents/managed.md").exists());
+    assert!(!agent_dir.join("config.yml.new").exists());
+    assert!(!manifest_path(&temp, &agent_dir).exists());
+    assert!(!temp.state_home().exists(), "relative path created installer state");
+    assert!(
+        !temp.0.join(relative_root).exists(),
+        "relative extra root was created"
+    );
+}
+
+#[test]
+fn extra_skills_dirs_expand_home_and_warn_for_missing_roots_in_json() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    fs::write(agent_dir.join("config.yml"), "local: keep\n")
+        .expect("failed to seed active config");
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+
+    let missing_absolute = temp.0.join("missing-absolute-skills");
+    let absolute_arg = missing_absolute
+        .to_str()
+        .expect("test path is not UTF-8");
+    let tilde_arg = "~/missing-tilde-skills";
+    let expanded_tilde = temp.0.join("home/missing-tilde-skills");
+    assert!(!missing_absolute.exists());
+    assert!(!expanded_tilde.exists());
+
+    let output = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--extra-skills-dir",
+            absolute_arg,
+            "--extra-skills-dir",
+            tilde_arg,
+            "--json",
+        ],
+    );
+    assert_success(&output);
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("install JSON is invalid");
+    assert_eq!(document["command"], "install");
+    let lines = document["lines"]
+        .as_array()
+        .expect("install JSON omitted output lines");
+    let rendered_lines = lines
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expanded_tilde_path = expanded_tilde.to_str().expect("test path is not UTF-8");
+    assert!(
+        rendered_lines.contains("warning")
+            && rendered_lines.contains(absolute_arg)
+            && rendered_lines.contains(expanded_tilde_path),
+        "JSON output omitted missing-root warnings:\n{rendered_lines}"
+    );
+    let active_config =
+        fs::read_to_string(agent_dir.join("config.yml")).expect("active config disappeared");
+    assert!(
+        active_config.contains(absolute_arg) && active_config.contains(expanded_tilde_path),
+        "config did not record absolute and home-expanded roots:\n{active_config}"
+    );
+    assert!(!missing_absolute.exists(), "installer created the missing absolute root");
+    assert!(!expanded_tilde.exists(), "installer created the missing tilde root");
+}
+
+#[test]
+fn extra_skills_dirs_are_reconciled_across_candidate_merge_and_replace() {
+    let modes: [(&str, &[&str]); 3] = [
+        ("candidate", &[]),
+        ("merge", &["--config-merge"]),
+        ("replace", &["--config-replace"]),
+    ];
+
+    for (mode, mode_args) in modes {
+        let temp = TestDir::new();
+        let agent_dir = temp.0.join("agent");
+        fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+        let active_config = agent_dir.join("config.yml");
+        let user_root = temp.0.join("user-skills");
+        let extra_root = temp.0.join("extra-skills");
+        fs::create_dir_all(&user_root).expect("failed to create user skills root");
+        fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+        let user_root_path = user_root.to_str().expect("test path is not UTF-8");
+        let extra_root_path = extra_root.to_str().expect("test path is not UTF-8");
+        let original_config =
+            format!("local: keep\nskills:\n  customDirectories:\n    - {user_root_path}\n");
+        fs::write(&active_config, &original_config).expect("failed to seed active config");
+        let package_config = "package: true\n";
+        let source = local_profile_source(&temp, package_config, &[]);
+
+        let mut args = vec!["--install-id", "extra-dir-config-mode"];
+        args.extend_from_slice(mode_args);
+        args.extend(["--extra-skills-dir", extra_root_path]);
+        let installed = install_from_source(&temp, &agent_dir, &source, &args);
+        assert_success(&installed);
+
+        let active = fs::read_to_string(&active_config).expect("active config disappeared");
+        assert_eq!(
+            active.matches(extra_root_path).count(),
+            1,
+            "{mode} mode omitted or duplicated the CLI-owned root:\n{active}"
+        );
+        if mode == "replace" {
+            assert!(
+                !active.contains(user_root_path) && !active.contains("local: keep"),
+                "replace mode retained the pre-replacement config:\n{active}"
+            );
+        } else {
+            assert!(
+                active.contains(user_root_path) && active.contains("local: keep"),
+                "{mode} mode dropped user config:\n{active}"
+            );
+        }
+
+        let candidate = agent_dir.join("config.yml.new");
+        if mode == "candidate" {
+            assert_eq!(
+                fs::read(&candidate).expect("candidate mode omitted config.yml.new"),
+                package_config.as_bytes()
+            );
+            assert!(!active.contains("package: true"));
+        } else {
+            assert!(active.contains("package: true"));
+            assert!(!candidate.exists());
+        }
+
+        let removed = run_cli_without_agent_dir(
+            &temp,
+            &["remove", "--install-id", "extra-dir-config-mode"],
+        );
+        assert_success(&removed);
+        let after_remove =
+            fs::read_to_string(&active_config).expect("remove deleted the user's active config");
+        assert!(
+            after_remove.contains(user_root_path)
+                && after_remove.contains("local: keep")
+                && !after_remove.contains(extra_root_path)
+                && !after_remove.contains("package: true"),
+            "{mode} remove did not restore/preserve the original config:\n{after_remove}"
+        );
+        assert!(!candidate.exists(), "{mode} remove left a package candidate");
+    }
+}
+
+#[test]
+fn extra_skills_dirs_compose_with_package_config_in_each_mode() {
+    let modes: [(&str, &[&str]); 3] = [
+        ("candidate", &[]),
+        ("merge", &["--config-merge"]),
+        ("replace", &["--config-replace"]),
+    ];
+
+    for (mode, mode_args) in modes {
+        let temp = TestDir::new();
+        let agent_dir = temp.0.join("agent");
+        fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+        let active_config = agent_dir.join("config.yml");
+        let user_root = temp.0.join("user-skills");
+        let package_root = temp.0.join("package-skills");
+        let cli_root = temp.0.join("cli-skills");
+        for root in [&user_root, &package_root, &cli_root] {
+            fs::create_dir_all(root).expect("failed to create skills root");
+        }
+        let user_root_path = user_root.to_str().expect("test path is not UTF-8");
+        let package_root_path = package_root.to_str().expect("test path is not UTF-8");
+        let cli_root_path = cli_root.to_str().expect("test path is not UTF-8");
+        let original_config = if mode == "merge" {
+            "local: keep\n".to_string()
+        } else {
+            format!("local: keep\nskills:\n  customDirectories:\n    - {user_root_path}\n")
+        };
+        fs::write(&active_config, &original_config).expect("failed to seed active config");
+        let package_config =
+            format!("skills:\n  customDirectories:\n    - {package_root_path}\n");
+        let source = local_profile_source(&temp, &package_config, &[]);
+
+        let mut args = vec!["--install-id", "package-and-cli-skills"];
+        args.extend_from_slice(mode_args);
+        args.extend(["--extra-skills-dir", cli_root_path]);
+        let installed = install_from_source(&temp, &agent_dir, &source, &args);
+        assert_success(&installed);
+
+        let active = fs::read_to_string(&active_config).expect("active config disappeared");
+        if mode == "candidate" {
+            assert!(
+                active.contains(user_root_path) && active.contains(cli_root_path),
+                "candidate mode dropped user or CLI entries from active config:\n{active}"
+            );
+            assert!(
+                !active.contains(package_root_path),
+                "candidate mode installed package config into active config:\n{active}"
+            );
+            let candidate = fs::read_to_string(agent_dir.join("config.yml.new"))
+                .expect("candidate mode omitted package config");
+            assert!(
+                candidate.contains(package_root_path)
+                    && !candidate.contains(cli_root_path),
+                "candidate did not keep package and CLI entries separate:\n{candidate}"
+            );
+        } else {
+            let package_index = active
+                .find(package_root_path)
+                .expect("config-mode result dropped package customDirectories entry");
+            let cli_index = active
+                .find(cli_root_path)
+                .expect("config-mode result dropped CLI customDirectories entry");
+            assert!(
+                package_index < cli_index,
+                "{mode} did not append the CLI root after the package entry:\n{active}"
+            );
+            if mode == "replace" {
+                assert!(
+                    !active.contains("local: keep"),
+                    "replace mode retained unrelated target config:\n{active}"
+                );
+            } else {
+                assert!(
+                    active.contains("local: keep"),
+                    "{mode} dropped the target's unrelated config:\n{active}"
+                );
+            }
+            if mode == "replace" {
+                assert!(
+                    !active.contains(user_root_path),
+                    "replace mode retained the pre-replacement custom root:\n{active}"
+                );
+            }
+        }
+
+        let removed = run_cli_without_agent_dir(
+            &temp,
+            &["remove", "--install-id", "package-and-cli-skills"],
+        );
+        assert_success(&removed);
+        let after_remove =
+            fs::read_to_string(&active_config).expect("remove deleted the user's active config");
+        assert!(
+            after_remove.contains("local: keep")
+                && !after_remove.contains(cli_root_path)
+                && !after_remove.contains(package_root_path),
+            "{mode} remove retained a package or CLI registration:\n{after_remove}"
+        );
+        if mode != "merge" {
+            assert!(
+                after_remove.contains(user_root_path),
+                "{mode} remove failed to restore the prior user root:\n{after_remove}"
+            );
+        }
+        assert!(!agent_dir.join("config.yml.new").exists());
+    }
+}
+
+#[test]
+fn extra_skills_dirs_dry_run_json_plans_without_side_effects() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let original_config = b"local: unchanged\n";
+    fs::write(&active_config, original_config).expect("failed to seed active config");
+    let source = local_profile_source(
+        &temp,
+        "package: true\n",
+        &[("agents/managed.md", b"package-owned file\n")],
+    );
+    let extra_root = temp.0.join("dry-run-extra-skills");
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+
+    let output = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-dry-run",
+            "--extra-skills-dir",
+            extra_root_arg,
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_success(&output);
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("dry-run JSON is invalid");
+    assert_eq!(document["command"], "install");
+    let lines = document["lines"]
+        .as_array()
+        .expect("dry-run JSON omitted output lines");
+    let rendered_lines = lines
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered_lines.contains("would register extra skills dir")
+            && rendered_lines.contains(extra_root_arg),
+        "dry-run omitted the extra-root plan:\n{rendered_lines}"
+    );
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        vec![(PathBuf::from("config.yml"), original_config.to_vec())],
+        "dry-run changed target files"
+    );
+    assert!(!extra_root.exists());
+    assert!(!temp.state_home().exists(), "dry-run created installer state");
+}
+
+#[test]
+fn extra_skills_dir_and_skills_dir_keep_distinct_routing() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "local: keep\n").expect("failed to seed active config");
+
+    let skills_copy_root = temp.0.join("bundled-skills");
+    let extra_root = temp.0.join("registered-skills");
+    fs::create_dir_all(&extra_root).expect("failed to create registered skills root");
+    let skills_copy_arg = skills_copy_root
+        .to_str()
+        .expect("test path is not UTF-8");
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+    let skill_bytes = b"bundled profile skill\n";
+    let source = local_profile_source(
+        &temp,
+        "package: true\n",
+        &[("skills/example/SKILL.md", skill_bytes)],
+    );
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "extra-dir-split-routing",
+            "--skills-dir",
+            skills_copy_arg,
+            "--extra-skills-dir",
+            extra_root_arg,
+        ],
+    );
+    assert_success(&installed);
+    let copied_skill = skills_copy_root.join("example/SKILL.md");
+    assert_eq!(fs::read(&copied_skill).expect("bundled skill was not routed to --skills-dir"), skill_bytes);
+    assert!(!agent_dir.join("skills").exists());
+    assert!(
+        !extra_root.join("example/SKILL.md").exists(),
+        "--extra-skills-dir was incorrectly used as a file-copy destination"
+    );
+    assert!(
+        fs::read_to_string(&active_config)
+            .expect("active config disappeared")
+            .contains(extra_root_arg),
+        "--extra-skills-dir was not registered in active config"
+    );
+
+    let removed = run_cli_without_agent_dir(
+        &temp,
+        &["remove", "--install-id", "extra-dir-split-routing"],
+    );
+    assert_success(&removed);
+    assert!(!copied_skill.exists(), "remove left the --skills-dir copy behind");
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the user config");
+    assert!(
+        !after_remove.contains(extra_root_arg) && after_remove.contains("local: keep"),
+        "remove did not withdraw only the extra-root registration:\n{after_remove}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_skills_dir_changes_only_the_selected_target_profile() {
+    let temp = TestDir::new();
+    let default_agent = temp.0.join("default-agent");
+    let selected_agent = temp.0.join("selected-agent");
+    fs::create_dir_all(&default_agent).expect("failed to create default agent");
+    fs::create_dir_all(&selected_agent).expect("failed to create selected agent");
+    let default_config = default_agent.join("config.yml");
+    let selected_config = selected_agent.join("config.yml");
+    let default_original = b"target: default\n";
+    fs::write(&default_config, default_original).expect("failed to seed default config");
+    fs::write(&selected_config, "target: selected\n").expect("failed to seed selected config");
+
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let extra_root = temp.0.join("selected-profile-skills");
+    fs::create_dir_all(&extra_root).expect("failed to create selected skills root");
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+    let output = run_cli_with_fake_omp(
+        &temp,
+        &default_agent,
+        "selected",
+        &selected_agent,
+        &[
+            "install",
+            "--profile",
+            PROFILE,
+            "--source",
+            source_arg,
+            "--target-profile",
+            "selected",
+            "--install-id",
+            "selected-extra-skills",
+            "--extra-skills-dir",
+            extra_root_arg,
+        ],
+    );
+    assert_success(&output);
+    assert_eq!(
+        fs::read(&default_config).expect("default config disappeared"),
+        default_original,
+        "install modified the unselected target"
+    );
+    assert!(
+        fs::read_to_string(&selected_config)
+            .expect("selected config disappeared")
+            .contains(extra_root_arg),
+        "install did not register the root in the selected target"
+    );
+}
+
+fn assert_extra_skills_dir_config_refused(
+    active_config_text: &str,
+    mode_args: &[&str],
+    expected_diagnostic: Option<&str>,
+) {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, active_config_text).expect("failed to seed malformed config");
+    let extra_root = temp.0.join("extra-root");
+    fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+    let source = local_profile_source(
+        &temp,
+        "package: true\n",
+        &[("agents/managed.md", b"package-owned file\n")],
+    );
+    let before = file_snapshot(&agent_dir);
+    let mut args = vec![
+        "--install-id",
+        "invalid-extra-skills-config",
+        "--extra-skills-dir",
+        extra_root_arg,
+    ];
+    args.extend_from_slice(mode_args);
+
+    let output = install_from_source(&temp, &agent_dir, &source, &args);
+    assert!(
+        !output.status.success(),
+        "install accepted malformed active config:\n{}",
+        output_text(&output)
+    );
+    if let Some(expected) = expected_diagnostic {
+        assert!(
+            output_text(&output).contains(expected),
+            "refusal did not identify {expected}:\n{}",
+            output_text(&output)
+        );
+    }
+    assert_eq!(
+        file_snapshot(&agent_dir),
+        before,
+        "refused install partially changed the target"
+    );
+    assert!(!agent_dir.join("agents/managed.md").exists());
+    assert!(!agent_dir.join("config.yml.new").exists());
+    assert!(!manifest_path(&temp, &agent_dir).exists());
+}
+
+#[test]
+fn extra_skills_dir_rejects_malformed_active_yaml_in_every_config_mode() {
+    let modes: [(&str, &[&str]); 3] = [
+        ("candidate", &[]),
+        ("merge", &["--config-merge"]),
+        ("replace", &["--config-replace"]),
+    ];
+    let malformed_yaml = "skills:\n  customDirectories: [unterminated\n";
+    for &(_, mode_args) in &modes {
+        assert_extra_skills_dir_config_refused(malformed_yaml, mode_args, None);
+    }
+}
+
+#[test]
+fn extra_skills_dir_rejects_valid_non_mapping_skills_and_non_array_custom_directories() {
+    let modes: [(&str, &[&str]); 3] = [
+        ("candidate", &[]),
+        ("merge", &["--config-merge"]),
+        ("replace", &["--config-replace"]),
+    ];
+    let malformed_shapes = [
+        (
+            "customDirectories scalar",
+            "skills:\n  customDirectories: not-a-list\n",
+            "customDirectories",
+        ),
+        (
+            "customDirectories mapping",
+            "skills:\n  customDirectories:\n    path: /user/skills\n",
+            "customDirectories",
+        ),
+        ("skills scalar", "skills: not-a-mapping\n", "skills"),
+    ];
+    for (_, malformed_config, expected_diagnostic) in malformed_shapes {
+        for &(_, mode_args) in &modes {
+            assert_extra_skills_dir_config_refused(
+                malformed_config,
+                mode_args,
+                Some(expected_diagnostic),
+            );
+        }
+    }
+}
+
+#[test]
+fn extra_skills_dir_without_active_or_package_config_creates_minimal_config_and_recovers() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let extra_root = temp.0.join("extra-root");
+    fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+    let extra_root_arg = extra_root.to_str().expect("test path is not UTF-8");
+
+    let source = local_profile_source(&temp, "unused: package-config\n", &[]);
+    let package_config = source
+        .join("profiles")
+        .join(PROFILE)
+        .join("agent/config.yml");
+    fs::remove_file(&package_config).expect("failed to remove package agent/config.yml");
+    assert!(!active_config.exists());
+
+    let dry_run = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "minimal-extra-config",
+            "--extra-skills-dir",
+            extra_root_arg,
+            "--dry-run",
+        ],
+    );
+    assert_success(&dry_run);
+    let dry_run_text = output_text(&dry_run);
+    assert!(
+        dry_run_text.contains("would register extra skills dir")
+            && dry_run_text.contains(extra_root_arg)
+            && dry_run_text.contains("would create:"),
+        "dry-run did not plan minimal active config creation:\n{dry_run_text}"
+    );
+    assert!(!active_config.exists(), "dry-run created active config");
+    assert!(!temp.state_home().exists(), "dry-run created installer state");
+
+    let install_args = [
+        "--install-id",
+        "minimal-extra-config",
+        "--extra-skills-dir",
+        extra_root_arg,
+    ];
+    let installed = install_from_source(&temp, &agent_dir, &source, &install_args);
+    assert_success(&installed);
+    let created_config =
+        fs::read_to_string(&active_config).expect("install did not create minimal active config");
+    assert!(
+        created_config.contains("skills:")
+            && created_config.contains("customDirectories")
+            && created_config.contains(extra_root_arg),
+        "minimal config omitted the requested root:\n{created_config}"
+    );
+    assert!(!agent_dir.join("config.yml.new").exists());
+
+    let removed = run_cli_without_agent_dir(
+        &temp,
+        &["remove", "--install-id", "minimal-extra-config"],
+    );
+    assert_success(&removed);
+    assert!(
+        !active_config.exists(),
+        "remove did not restore absence of the installer-created config"
+    );
+
+    let reinstalled = install_from_source(&temp, &agent_dir, &source, &install_args);
+    assert_success(&reinstalled);
+    assert!(active_config.exists());
+    fs::remove_file(&active_config).expect("failed to simulate user deleting active config");
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &[
+            "update",
+            "--install-id",
+            "minimal-extra-config",
+            "--config-merge",
+        ],
+    );
+    assert_success(&updated);
+    assert!(
+        !active_config.exists(),
+        "update recreated the active config after the user deleted it"
+    );
+}
 #[test]
 fn config_yaml_default_install_preserves_existing_config_and_publishes_candidate() {
     let temp = TestDir::new();
