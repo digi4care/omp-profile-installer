@@ -5297,6 +5297,10 @@ fn remove_partial_removal_discharges_absent_skills_roots() {
     assert_success(&retry);
     let after_retry =
         fs::read_to_string(&active_config).expect("retry removed the re-created user config");
+    assert!(
+        after_retry.contains("user_setting: preserve"),
+        "retry did not preserve user config:\n{after_retry}"
+    );
     assert_eq!(
         after_retry.matches(root_q_path.as_str()).count(),
         1,
@@ -11617,6 +11621,10 @@ fn replace_remove_retry_discharges_restored_skills_roots() {
     let retry = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
     assert_success(&retry);
     let after_retry = fs::read_to_string(&config).expect("retry removed the user config");
+    assert!(
+        after_retry.contains("user_setting: preserve"),
+        "retry did not preserve user config:\n{after_retry}"
+    );
     assert_eq!(
         after_retry.matches(root_q_path.as_str()).count(),
         1,
