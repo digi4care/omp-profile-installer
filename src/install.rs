@@ -2700,9 +2700,11 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // root entry still says "empty" is corrected the same way: the CLI
     // roots make it non-empty, and the leaf-level record above drives
     // its removal. A candidate-mode reinstall that appended roots into
-    // an existing tracked config records the resulting active leaf the
-    // same way — resolved from the text the run leaves in place, since
-    // that config also carries the user's own entries.
+    // an existing tracked config instead keeps the previously recorded
+    // baseline and adds only this run's appended roots: the user's own
+    // entries in that config must never be recorded as installed, or
+    // remove's edited-config detection would see an unedited leaf and
+    // restore it wholesale, discarding the user's registrations.
     if let Some(owned) = &config_skill_dirs_owned
         && !owned.is_empty()
         && (config_created_by_run
@@ -2724,19 +2726,18 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 && !config_refreshed_by_run;
             let mut entries: Vec<Value> = if candidate_in_place {
                 // The run edited the user's existing config in place, so
-                // the installed value is the leaf the active config
-                // actually ends with — the user's entries plus the
-                // appended owned roots — not the package's list. An
-                // append always plans an active-config rewrite in
-                // candidate mode, so the resulting text exists.
-                let bytes = merged_bytes
-                    .as_deref()
-                    .or(original_config.as_deref())
-                    .expect("appended roots imply a planned active-config rewrite");
-                let doc = yamlwork::parse_config(bytes, &what)?;
-                let model = yamlwork::model_of(&doc, &what)?;
-                match value::resolve_path(&model, &skills_leaf) {
-                    Some(Value::Seq(items)) => items.clone(),
+                // the installed value must not be the leaf the active
+                // config ends with: that text also carries the user's own
+                // entries, and recording them as installed would make
+                // remove's edited-config detection see an unedited leaf
+                // and restore it wholesale, discarding the user's
+                // registrations. Keep the baseline an earlier run
+                // recorded (carried into `installed_values` above) and
+                // add only this run's appended roots below, so a live
+                // leaf holding extra user entries still reads as a user
+                // edit and only the owned roots are withdrawn.
+                match installed_values.get(&skills_leaf) {
+                    Some(Some(Value::Seq(items))) => items.clone(),
                     _ => Vec::new(),
                 }
             } else {
