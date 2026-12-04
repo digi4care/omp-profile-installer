@@ -25,6 +25,7 @@ use crate::extensions;
 use crate::fsx;
 use crate::profile;
 use crate::registry;
+use crate::skilldirs;
 use crate::state;
 use crate::symlinks::{self, ResolvedAt, Roots};
 use crate::value::{self, Value};
@@ -71,6 +72,13 @@ pub struct InstallOptions<'a> {
     pub state_anchor: &'a Path,
     pub agent_dir: Option<&'a str>,
     pub skills_dir: Option<&'a str>,
+    /// External skills roots to register in the target config's
+    /// `skills.customDirectories` (`--extra-skills-dir`, repeatable).
+    /// Distinct from `skills_dir`, which only chooses where the
+    /// package's own skills install. Empty for every caller except a
+    /// flag-carrying install; update passes an empty slice so the
+    /// recorded ownership alone is reasserted.
+    pub extra_skills_dirs: &'a [String],
     pub dry_run: bool,
     /// Config handling for this run only; config modes are never
     /// remembered between commands.
@@ -353,6 +361,61 @@ fn sibling_owned_extensions(
                     owned.entry(entry_str).or_insert_with(|| alias.clone());
                 }
             }
+        }
+    }
+    Ok(owned)
+}
+
+/// External skills roots sibling installs into the same agent directory
+/// already own (`config_skill_dirs` in their ownership manifests). Two
+/// aliases must never both record ownership of the same
+/// `skills.customDirectories` entry: one alias's remove would withdraw
+/// the entry out from under the other. Unlike `config_extensions` there
+/// is no legacy manifest shape to adopt, so a missing key simply means
+/// no ownership. Malformed sibling records fail closed — ownership
+/// cannot be trusted.
+fn sibling_owned_skill_dirs(
+    state_anchor: &Path,
+    agent_dir: &Path,
+    own_manifest_path: &Path,
+) -> Result<BTreeMap<String, String>, CliError> {
+    let mut owned = BTreeMap::new();
+    let registry_doc = registry::load_registry(state_anchor)?;
+    for (alias, entry) in &registry_doc.aliases {
+        if entry.agent_dir != agent_dir {
+            continue;
+        }
+        let other_path =
+            state::manifest_path_for_slot(agent_dir, state_anchor, alias, entry.manifest_slot)?;
+        if state::same_state_path(&other_path, own_manifest_path, state_anchor)? {
+            continue;
+        }
+        let Some(other) = state::load_manifest_at(&other_path, state_anchor)? else {
+            continue;
+        };
+        match other.get("config_skill_dirs") {
+            Some(Json::Array(items)) => {
+                for item in items {
+                    let entry_str = item.as_str().ok_or_else(|| {
+                        CliError::Manifest(format!(
+                            "ownership manifest for install ID '{alias}' has a \
+                             'config_skill_dirs' entry that is not a string; \
+                             repair the manifest by hand"
+                        ))
+                    })?;
+                    owned
+                        .entry(entry_str.to_string())
+                        .or_insert_with(|| alias.clone());
+                }
+            }
+            Some(_) => {
+                return Err(CliError::Manifest(format!(
+                    "ownership manifest for install ID '{alias}' has a \
+                     'config_skill_dirs' that is not a list of strings; \
+                     repair the manifest by hand"
+                )));
+            }
+            None => {}
         }
     }
     Ok(owned)
@@ -930,6 +993,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // closed before any mutation, including byte-identical content.
     let cross_alias = registry::cross_alias_ownership(state_anchor, &agent_dir, &manifest_path)?;
     let sibling_extensions = sibling_owned_extensions(state_anchor, &agent_dir, &manifest_path)?;
+    let sibling_skill_dirs = sibling_owned_skill_dirs(state_anchor, &agent_dir, &manifest_path)?;
 
     let mut requested_skills_root: Option<PathBuf> = None;
     if let Some(raw) = opts.skills_dir {
@@ -978,6 +1042,21 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
              directory) is a symlink",
             root.display()
         )));
+    }
+
+    // External skills roots requested for this run, validated (absolute
+    // or ~-prefixed, deduplicated) before any planning; a missing
+    // directory is accepted with a warning and never created.
+    // `cmd_install` already rejected relative values before taking the
+    // registry lock; repeating the pure validation here keeps a direct
+    // caller fail-closed too.
+    let requested_skill_dirs = skilldirs::validate_extra_skills_dirs(opts.extra_skills_dirs)?;
+    for dir in &requested_skill_dirs {
+        if !Path::new(dir).exists() {
+            out.push(format!(
+                "warning: extra skills dir '{dir}' does not exist; registering it anyway"
+            ));
+        }
     }
 
     let owned_agent_files: HashSet<String> = existing_manifest
@@ -1506,6 +1585,60 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             ));
         }
     };
+    // External skills roots an earlier run registered in the active
+    // config's `skills.customDirectories`. Persisted in the ownership
+    // manifest exactly like `config_extensions`: update reasserts them
+    // and remove withdraws only these entries — never a package or user
+    // entry, even an identical one. A malformed record fails closed:
+    // ownership cannot be trusted.
+    let previous_owned_skill_dirs: Vec<String> = match existing_manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("config_skill_dirs"))
+    {
+        None => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    CliError::Manifest(
+                        "refusing to install: ownership manifest 'config_skill_dirs' \
+                         must be a list of strings; repair the manifest by hand"
+                            .to_string(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(CliError::Manifest(
+                "refusing to install: ownership manifest 'config_skill_dirs' must be \
+                 a list of strings; repair the manifest by hand"
+                    .to_string(),
+            ));
+        }
+    };
+    // Desired registration set for this run: everything this install
+    // already owns plus the new requests — reinstall is additive and
+    // update reasserts owned roots without the flag.
+    let mut desired_skill_dirs = previous_owned_skill_dirs.clone();
+    for dir in &requested_skill_dirs {
+        if !desired_skill_dirs.contains(dir) {
+            desired_skill_dirs.push(dir.clone());
+        }
+    }
+    // Skills roots a sibling alias owns are off limits exactly like its
+    // extension entries: registering the same root here would record
+    // ownership this install never added and let either remove withdraw
+    // the other's registration.
+    if let Some((dir, owner)) = desired_skill_dirs
+        .iter()
+        .find_map(|dir| sibling_skill_dirs.get(dir).map(|owner| (dir, owner)))
+    {
+        return Err(CliError::Usage(format!(
+            "refusing to install: extra skills dir '{dir}' is already managed by \
+             install ID '{owner}' for {}; refusing to register it",
+            agent_dir.display()
+        )));
+    }
     // Whether a previous run recorded the active config's link identity
     // together with merge ownership. Candidate-mode updates record the
     // identity too, so the recorded link alone cannot stand in for merge
@@ -1554,6 +1687,11 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // scrubs exactly those — never a coincidentally identical user
     // registration — from the restored backup.
     let mut replace_backup_extensions: Vec<String> = Vec::new();
+    // Same record for external skills roots: installer-owned
+    // `skills.customDirectories` occurrences present in the replaced
+    // backup, scrubbed from the restored backup on remove so an
+    // installer-registered root the backup carried is not resurrected.
+    let mut replace_backup_skill_dirs: Vec<String> = Vec::new();
     let mut candidate_action: Option<CandidateAction> = None;
     let mut candidate_hash_kept: Option<String> = None;
     let mut candidate_backup_bytes: Option<Vec<u8>> = None;
@@ -2174,6 +2312,147 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             }
         }
     }
+    // ---- external skills roots (`--extra-skills-dir`) ----
+    // Register the desired roots in the active config's
+    // `skills.customDirectories` after whatever the selected config
+    // mode produced: the mode's result (merged text, verbatim
+    // replacement, or the untouched live config beside a published
+    // candidate) keeps every entry it retained — package-declared and
+    // user entries alike — and only the unique desired roots missing
+    // from it are appended. Candidate mode's in-place registration into
+    // an existing active config is the approved extension-style
+    // exception: the published `config.yml.new` stays the verbatim
+    // profile bytes.
+    let mut config_skill_dirs_owned: Option<Vec<String>> = None;
+    let mut skill_dir_additions: Vec<String> = Vec::new();
+    if !desired_skill_dirs.is_empty() || !previous_owned_skill_dirs.is_empty() {
+        // Fail closed on a hand-written skills shape the installer
+        // cannot reason about in every mode — including replace, which
+        // overwrites the file without otherwise consulting it.
+        let existing_skill_dirs = skilldirs::custom_dir_entries(&user_model, &what)?;
+        // A planned replacement overwrites the active config, so the
+        // previously-owned occurrences the replaced backup actually
+        // carries are recorded: remove scrubs exactly those from the
+        // restored backup, never a coincidentally identical user
+        // registration.
+        if planned_replace.is_some() && original_config.is_some() {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for entry in &existing_skill_dirs {
+                *counts.entry(entry.as_str()).or_insert(0) += 1;
+            }
+            replace_backup_skill_dirs = previous_owned_skill_dirs
+                .iter()
+                .filter(|entry| match counts.get_mut(entry.as_str()) {
+                    Some(count) if *count > 0 => {
+                        *count -= 1;
+                        true
+                    }
+                    _ => false,
+                })
+                .cloned()
+                .collect();
+        }
+        // The text the active config will have after this run: the
+        // mode's planned rewrite when there is one, else the live
+        // config — edited in place as the approved extension-style
+        // exception when registration is all that changes it.
+        if let Some(bytes) = &planned_replace {
+            let doc = yamlwork::parse_config(bytes, &what)?;
+            let model = yamlwork::model_of(&doc, &what)?;
+            let entries = skilldirs::custom_dir_entries(&model, &what)?;
+            skill_dir_additions = desired_skill_dirs
+                .iter()
+                .filter(|dir| !entries.contains(dir))
+                .cloned()
+                .collect();
+            if !skill_dir_additions.is_empty() {
+                let edited = skilldirs::edit_config_custom_dirs(
+                    &doc,
+                    &model,
+                    &[],
+                    &skill_dir_additions,
+                    &what,
+                )?
+                .into_bytes();
+                replace_replaced_hash = Some(fsx::sha256_hex(&edited));
+                planned_replace = Some(edited);
+            }
+        } else if let Some(bytes) = &merged_bytes {
+            let doc = yamlwork::parse_config(bytes, &what)?;
+            let model = yamlwork::model_of(&doc, &what)?;
+            let entries = skilldirs::custom_dir_entries(&model, &what)?;
+            skill_dir_additions = desired_skill_dirs
+                .iter()
+                .filter(|dir| !entries.contains(dir))
+                .cloned()
+                .collect();
+            if !skill_dir_additions.is_empty() {
+                let edited = skilldirs::edit_config_custom_dirs(
+                    &doc,
+                    &model,
+                    &[],
+                    &skill_dir_additions,
+                    &what,
+                )?
+                .into_bytes();
+                merged_bytes = Some(edited);
+            }
+        } else if let Some(user_doc) = &user_doc {
+            let entries = skilldirs::custom_dir_entries(&user_model, &what)?;
+            skill_dir_additions = desired_skill_dirs
+                .iter()
+                .filter(|dir| !entries.contains(dir))
+                .cloned()
+                .collect();
+            if !skill_dir_additions.is_empty() {
+                let edited = skilldirs::edit_config_custom_dirs(
+                    user_doc,
+                    &user_model,
+                    &[],
+                    &skill_dir_additions,
+                    &what,
+                )?;
+                if Some(edited.as_bytes()) != original_config.as_deref() {
+                    merged_bytes = Some(edited.into_bytes());
+                }
+            }
+        } else if !requested_skill_dirs.is_empty() {
+            // No active config exists and the selected mode creates
+            // none (the package declares no config), but this run
+            // explicitly requested roots: they must land in the
+            // selected active config, so create a minimal one holding
+            // only the registration. An update never takes this branch
+            // — it passes no requested roots — so a config the user
+            // deleted stays deleted and the recorded ownership is
+            // simply kept for a later run.
+            let doc = yamlwork::parse_config(b"skills:\n  customDirectories:\n", &what)?;
+            let model = yamlwork::model_of(&doc, &what)?;
+            skill_dir_additions = requested_skill_dirs.clone();
+            let edited = skilldirs::edit_config_custom_dirs(
+                &doc,
+                &model,
+                &[],
+                &skill_dir_additions,
+                &what,
+            )?;
+            merged_bytes = Some(edited.into_bytes());
+            // The installer created this config outright, so remove
+            // restores the original absence once the registration is
+            // withdrawn instead of leaving an empty file behind.
+            config_created_by_run = true;
+        }
+        // else: no active config, none created, and nothing requested
+        // this run — recorded ownership is kept below so a recreated
+        // config is reconciled by a later run instead of losing track
+        // of installer-registered roots.
+        let mut owned = previous_owned_skill_dirs.clone();
+        for dir in &skill_dir_additions {
+            if !owned.contains(dir) {
+                owned.push(dir.clone());
+            }
+        }
+        config_skill_dirs_owned = Some(owned);
+    }
     let active_config_change = merged_bytes.is_some() || planned_replace.is_some();
 
     // ---- file writes needed ----
@@ -2397,6 +2676,51 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         ConfigMode::Replace => {}
     }
 
+    // The CLI post-pass appended external skills roots after the mode
+    // arms recorded their installed values. Where the manifest tracks
+    // the skills.customDirectories leaf — merge-mode configs and
+    // installer-created or refreshed ones — record the value the active
+    // config actually holds (package entries plus the CLI-owned roots),
+    // so remove's edited-config detection compares against reality: an
+    // untouched config restores its prior state through the generic key
+    // restoration, while a genuine user edit is still preserved and only
+    // the CLI-owned roots are withdrawn. A created config whose recorded
+    // root entry still says "empty" is corrected the same way: the CLI
+    // roots make it non-empty, and the leaf-level record above drives
+    // its removal.
+    if let Some(owned) = &config_skill_dirs_owned
+        && !owned.is_empty()
+        && (config_created_by_run
+            || config_refreshed_by_run
+            || matches!(opts.config_mode, ConfigMode::Merge { .. }))
+    {
+        let skills_leaf = vec![
+            skilldirs::SKILLS_KEY.to_string(),
+            skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
+        ];
+        if config_created_by_run
+            || config_refreshed_by_run
+            || installed_values.contains_key(&skills_leaf)
+        {
+            let mut entries: Vec<Value> = match value::resolve_path(&package_model, &skills_leaf) {
+                Some(Value::Seq(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            for dir in owned {
+                if !entries
+                    .iter()
+                    .any(|item| matches!(item, Value::Str(text) if text == dir))
+                {
+                    entries.push(Value::Str(dir.clone()));
+                }
+            }
+            installed_values.insert(skills_leaf, Some(Value::Seq(entries)));
+            if config_created_by_run || config_refreshed_by_run {
+                installed_values.remove(&Vec::<String>::new());
+            }
+        }
+    }
+
     let existing_dirs: BTreeSet<String> = existing_manifest
         .as_ref()
         .and_then(|manifest| manifest.get("created_dirs"))
@@ -2471,6 +2795,21 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         && !owned.is_empty()
     {
         manifest["config_extensions"] = Json::Array(
+            owned
+                .iter()
+                .map(|entry| Json::String(entry.clone()))
+                .collect(),
+        );
+    }
+    // Same ownership record for external skills roots registered in
+    // `skills.customDirectories`: only the entries this install
+    // actually appended, so remove withdraws exactly those and update
+    // reasserts them without the flag. Written only when there is
+    // ownership to record.
+    if let Some(owned) = &config_skill_dirs_owned
+        && !owned.is_empty()
+    {
+        manifest["config_skill_dirs"] = Json::Array(
             owned
                 .iter()
                 .map(|entry| Json::String(entry.clone()))
@@ -2557,6 +2896,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             "backup_text": replace_backup_text,
             "backup_extensions": Json::Array(
                 replace_backup_extensions
+                    .iter()
+                    .map(|entry| Json::String(entry.clone()))
+                    .collect(),
+            ),
+            "backup_skill_dirs": Json::Array(
+                replace_backup_skill_dirs
                     .iter()
                     .map(|entry| Json::String(entry.clone()))
                     .collect(),
@@ -2763,22 +3108,33 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 extension.target.display()
             ));
         }
-        if !extension_additions.is_empty() || !extension_removals.is_empty() {
+        for dir in &skill_dir_additions {
+            out.push(format!("  would register extra skills dir: {dir}"));
+        }
+        if !extension_additions.is_empty()
+            || !extension_removals.is_empty()
+            || !skill_dir_additions.is_empty()
+        {
             // Candidate mode's one in-place edit of a pre-existing
             // active config: register the package's resolved extension
             // entries and withdraw entries a previous run owned that the
             // package no longer declares. Report the selected target
             // profile, the minimal diff, and the backup — nothing is
-            // written.
-            match opts.target_profile {
-                Some(profile) => out.push(format!(
-                    "  would update: {} (target profile '{profile}'; backup before writing)",
-                    config_path.display()
-                )),
-                None => out.push(format!(
-                    "  would update: {} (backup before writing)",
-                    config_path.display()
-                )),
+            // written. When no active config exists at all the run
+            // creates it outright, so say "create" instead.
+            if original_config.is_none() && planned_replace.is_none() {
+                out.push(format!("  would create: {}", config_path.display()));
+            } else {
+                match opts.target_profile {
+                    Some(profile) => out.push(format!(
+                        "  would update: {} (target profile '{profile}'; backup before writing)",
+                        config_path.display()
+                    )),
+                    None => out.push(format!(
+                        "  would update: {} (backup before writing)",
+                        config_path.display()
+                    )),
+                }
             }
             if let (Some(original), Some(planned)) = (&original_config, &merged_bytes) {
                 print_config_diff(out, original, planned);
@@ -2795,10 +3151,13 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         }
         match &candidate_action {
             Some(CandidateAction::Publish(_)) => {
-                if !extension_additions.is_empty() || !extension_removals.is_empty() {
+                if !extension_additions.is_empty()
+                    || !extension_removals.is_empty()
+                    || !skill_dir_additions.is_empty()
+                {
                     // The active config was edited in place for the
-                    // extension registration above, so it is not
-                    // unchanged — only everything else in it is.
+                    // extension or skills-root registration above, so it
+                    // is not unchanged — only everything else in it is.
                     out.push(format!(
                         "  would publish: {CONFIG_NEW_NAME} (active {} otherwise left \
                          unchanged; merge {CONFIG_NEW_NAME} into it explicitly to activate)",
@@ -3147,9 +3506,20 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             yamlwork::CONFIG_NAME
         ));
     }
+    if !skill_dir_additions.is_empty() {
+        // Same in-place edit for external skills roots registered in
+        // `skills.customDirectories`.
+        out.push(format!(
+            "updated skills.customDirectories registrations in {}",
+            yamlwork::CONFIG_NAME
+        ));
+    }
     match &candidate_action {
         Some(CandidateAction::Publish(_)) => {
-            if !extension_additions.is_empty() || !extension_removals.is_empty() {
+            if !extension_additions.is_empty()
+                || !extension_removals.is_empty()
+                || !skill_dir_additions.is_empty()
+            {
                 out.push(format!(
                     "published {CONFIG_NEW_NAME} beside {} (active config otherwise left \
                      unchanged)",
@@ -4175,6 +4545,7 @@ mod tests {
             state_anchor: &profile_root,
             agent_dir: Some(agent_dir_arg),
             skills_dir: None,
+            extra_skills_dirs: &[],
             dry_run: false,
             config_mode: ConfigMode::Replace,
             manifest_path: None,

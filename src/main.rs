@@ -43,6 +43,7 @@ mod profiles;
 mod registry;
 mod remove;
 mod self_update;
+mod skilldirs;
 mod source;
 mod state;
 mod status;
@@ -174,6 +175,13 @@ struct InstallArgs {
     /// Explicit skills root: only skills/* install there
     #[arg(long, conflicts_with = "authoring_skill")]
     skills_dir: Option<String>,
+    /// Register an external skills root in the target config's
+    /// skills.customDirectories (repeatable; absolute or ~-prefixed
+    /// path). Distinct from --skills-dir, which only chooses where the
+    /// package's own skills install. A missing directory is accepted
+    /// with a warning and never created.
+    #[arg(long = "extra-skills-dir", value_name = "PATH", conflicts_with = "authoring_skill")]
+    extra_skills_dirs: Vec<String>,
     /// Merge the profile package config into the active config.yml, preserving
     /// target-profile values (this command only; never remembered)
     #[arg(long, conflicts_with_all = ["config_replace", "authoring_skill"])]
@@ -890,6 +898,10 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
     } else if let Some(profile) = args.target_profile.as_deref() {
         registry::validate_alias(&profile.to_ascii_lowercase())?;
     }
+    // Reject relative --extra-skills-dir values before any target
+    // resolution or state access can mutate; `install::run` repeats the
+    // validation under the registry lock.
+    skilldirs::validate_extra_skills_dirs(&args.extra_skills_dirs)?;
     let registry_doc = registry::load_registry(&anchor)?;
     // --profile and --agent-dir are mutually exclusive (checked inside);
     // a profile-less invocation targets the ambient profile. A dry run is
@@ -1147,6 +1159,7 @@ fn cmd_install(args: &InstallArgs) -> Result<i32, CliError> {
             state_anchor: &anchor,
             agent_dir: Some(&agent_dir_text),
             skills_dir: args.skills_dir.as_deref(),
+            extra_skills_dirs: &args.extra_skills_dirs,
             dry_run: args.dry_run,
             config_mode,
             manifest_path: Some(&manifest_path),
