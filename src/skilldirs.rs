@@ -117,6 +117,33 @@ pub fn validate_extra_skills_dirs(raw: &[String]) -> Result<Vec<String>, CliErro
     Ok(validated)
 }
 
+/// `true` when the semantic document holds a non-empty `skills`
+/// mapping. Paired with a missing concrete `skills` mapping in the
+/// document, the mapping is live only through a YAML merge key or
+/// alias, and a concrete replacement would shadow keys the concrete
+/// document does not show.
+fn model_has_skills_mapping(model: &Value) -> bool {
+    match model {
+        Value::Map(map) => {
+            matches!(map.get(SKILLS_KEY), Some(Value::Map(skills)) if !skills.is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// The refusal for withdrawing an entry the concrete sequence does not
+/// hold: it is live only through a YAML merge key or alias, and
+/// honoring the withdrawal would mean rewriting the anchor's owning
+/// document, which this edit does not do.
+fn inherited_withdrawal_error(removal: &str, what: &str) -> CliError {
+    CliError::Config(format!(
+        "{what}: cannot withdraw '{removal}' from \
+         '{SKILLS_KEY}.{CUSTOM_DIRECTORIES_KEY}': the entry is exposed through a \
+         YAML merge key or alias, which the installer cannot edit; remove it from \
+         the anchor definition by hand"
+    ))
+}
+
 /// Apply a `skills.customDirectories` edit to a parsed config
 /// document, touching only that key: withdraw one occurrence of each
 /// entry listed in `removals` (the first still present) and append the
@@ -127,7 +154,15 @@ pub fn validate_extra_skills_dirs(raw: &[String]) -> Result<Vec<String>, CliErro
 /// preserved. The document's `skills` / `skills.customDirectories`
 /// shape is validated first (fail closed) so a hand-written config the
 /// installer cannot safely edit is refused instead of rewritten.
-/// Returns the new serialization.
+///
+/// The model is merge-expanded, so it also sees entries a YAML merge
+/// key or alias contributes. When such entries have no concrete
+/// sequence to append to, the new concrete `customDirectories` key
+/// shadows them; they are materialized into it first so the shadowing
+/// loses nothing. A `skills` mapping that itself is live only through
+/// a root-level merge key or alias cannot be preserved that way —
+/// shadowing it would drop sibling keys the concrete document does not
+/// show — so that edit is refused. Returns the new serialization.
 pub fn edit_config_custom_dirs(
     doc: &Document,
     model: &Value,
@@ -137,10 +172,27 @@ pub fn edit_config_custom_dirs(
 ) -> Result<String, CliError> {
     let model_entries = custom_dir_entries(model, what)?;
     // Shape validation above ruled out a non-mapping `skills` value, so
-    // a missing mapping means the key is absent or null — create it.
+    // a missing concrete mapping means the key is absent, null, or live
+    // only through a merge key or alias.
     let skills_mapping = match doc.get_mapping(SKILLS_KEY) {
         Some(mapping) => mapping,
         None => {
+            // A non-empty `skills` mapping in the merge-expanded model
+            // with no concrete mapping in the document is exposed
+            // through a YAML merge key or alias at the document root.
+            // Creating a concrete `skills` key would shadow the merged
+            // mapping wholesale — sibling keys the concrete document
+            // does not show would be lost — and materializing it from
+            // the model would rewrite values the installer does not
+            // own, so refuse instead of rewriting.
+            if model_has_skills_mapping(model) {
+                return Err(CliError::Config(format!(
+                    "{what}: cannot register '{SKILLS_KEY}.{CUSTOM_DIRECTORIES_KEY}' \
+                     entries — the '{SKILLS_KEY}' mapping is exposed through a YAML \
+                     merge key or alias at the document root, which the installer \
+                     cannot edit; move it to a concrete '{SKILLS_KEY}' mapping by hand"
+                )));
+            }
             let created = Mapping::new_pending_block();
             // `Document::set` creates the root mapping when the
             // document is still empty.
@@ -173,11 +225,21 @@ pub fn edit_config_custom_dirs(
         }
     };
     // Shape validation above ruled out a non-sequence
-    // `customDirectories` value, so a missing sequence means the key is
-    // absent or null — create it.
+    // `customDirectories` value, so a missing concrete sequence means
+    // the key is absent, null, or live only through a merge key or
+    // alias.
     let sequence = match skills_mapping.get_sequence(CUSTOM_DIRECTORIES_KEY) {
         Some(sequence) => sequence,
         None => {
+            // A withdrawal the concrete document cannot perform must
+            // stay refused even though the sequence created below
+            // materializes the inherited entries: seeding must never
+            // make an entry the installer does not own withdrawable.
+            for removal in removals {
+                if model_entries.iter().any(|entry| entry == removal) {
+                    return Err(inherited_withdrawal_error(removal, what));
+                }
+            }
             let created = Sequence::new_pending_block();
             skills_mapping.set(CUSTOM_DIRECTORIES_KEY, created);
             // The key was just set to a sequence, so the lookup cannot
@@ -189,6 +251,14 @@ pub fn edit_config_custom_dirs(
                      entries — the created sequence is missing"
                 )));
             };
+            // Entries the model exposes without a concrete sequence are
+            // inherited through a YAML merge key or alias. The new
+            // concrete key shadows them, so materialize them first —
+            // occurrence for occurrence, in model order — and the
+            // shadowing loses nothing.
+            for entry in &model_entries {
+                sequence.push(ScalarValue::string(entry));
+            }
             sequence
         }
     };
@@ -213,12 +283,7 @@ pub fn edit_config_custom_dirs(
         // not do — refuse explicitly instead of silently leaving the
         // entry behind while the caller discharges its ownership.
         if model_entries.iter().any(|entry| entry == removal) {
-            return Err(CliError::Config(format!(
-                "{what}: cannot withdraw '{removal}' from \
-                 '{SKILLS_KEY}.{CUSTOM_DIRECTORIES_KEY}': the entry is exposed through a \
-                 YAML merge key or alias, which the installer cannot edit; remove it from \
-                 the anchor definition by hand"
-            )));
+            return Err(inherited_withdrawal_error(removal, what));
         }
     }
     for addition in additions {
