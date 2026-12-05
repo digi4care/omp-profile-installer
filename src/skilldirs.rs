@@ -104,9 +104,14 @@ pub fn validate_extra_skills_dirs(raw: &[String]) -> Result<Vec<String>, CliErro
             )));
         }
         let resolved = fsx::resolve_loose(&expanded);
-        let text = resolved.display().to_string();
-        if seen.insert(text.clone()) {
-            validated.push(text);
+        let text = resolved.to_str().ok_or_else(|| {
+            CliError::Usage(format!(
+                "--extra-skills-dir '{value}' resolves to '{resolved:?}', which is not \
+                 valid UTF-8; refusing to persist a lossy rendering of it"
+            ))
+        })?;
+        if seen.insert(text.to_string()) {
+            validated.push(text.to_string());
         }
     }
     Ok(validated)
@@ -130,7 +135,7 @@ pub fn edit_config_custom_dirs(
     additions: &[String],
     what: &str,
 ) -> Result<String, CliError> {
-    custom_dir_entries(model, what)?;
+    let model_entries = custom_dir_entries(model, what)?;
     // Shape validation above ruled out a non-mapping `skills` value, so
     // a missing mapping means the key is absent or null — create it.
     let skills_mapping = match doc.get_mapping(SKILLS_KEY) {
@@ -199,6 +204,21 @@ pub fn edit_config_custom_dirs(
         });
         if let Some(index) = index {
             sequence.remove(index);
+            continue;
+        }
+        // The model is merge-expanded (see `yamlwork::model_of`), so an
+        // entry the concrete sequence does not hold can still be live
+        // through a YAML merge key or alias. Withdrawing it would mean
+        // rewriting the anchor's owning document, which this edit does
+        // not do — refuse explicitly instead of silently leaving the
+        // entry behind while the caller discharges its ownership.
+        if model_entries.iter().any(|entry| entry == removal) {
+            return Err(CliError::Config(format!(
+                "{what}: cannot withdraw '{removal}' from \
+                 '{SKILLS_KEY}.{CUSTOM_DIRECTORIES_KEY}': the entry is exposed through a \
+                 YAML merge key or alias, which the installer cannot edit; remove it from \
+                 the anchor definition by hand"
+            )));
         }
     }
     for addition in additions {

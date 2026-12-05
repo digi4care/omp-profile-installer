@@ -1,9 +1,12 @@
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 const PROFILE: &str = "digital-product-studio";
@@ -1444,12 +1447,9 @@ enum FilesystemEntrySnapshot {
 }
 
 fn filesystem_entry_snapshot(root: &Path) -> Vec<FilesystemEntrySnapshot> {
-    fn visit(
-        root: &Path,
-        directory: &Path,
-        entries: &mut Vec<FilesystemEntrySnapshot>,
-    ) {
-        for entry in fs::read_dir(directory).expect("failed to read filesystem snapshot directory") {
+    fn visit(root: &Path, directory: &Path, entries: &mut Vec<FilesystemEntrySnapshot>) {
+        for entry in fs::read_dir(directory).expect("failed to read filesystem snapshot directory")
+        {
             let entry = entry.expect("failed to read filesystem snapshot entry");
             let path = entry.path();
             let relative = path
@@ -1486,7 +1486,6 @@ fn filesystem_entry_snapshot(root: &Path) -> Vec<FilesystemEntrySnapshot> {
     entries.sort();
     entries
 }
-
 
 fn percent_encode_path(path: &Path) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -5424,13 +5423,17 @@ fn remove_partial_removal_discharges_absent_package_skills_root() {
         serde_json::from_slice(&fs::read(&manifest).expect("partial manifest is missing"))
             .expect("partial manifest is invalid JSON");
     assert!(
-        !partial_ownership.to_string().contains(package_root_path.as_str()),
+        !partial_ownership
+            .to_string()
+            .contains(package_root_path.as_str()),
         "partial manifest retained stale package-root ownership:\n{partial_ownership}"
     );
 
     fs::write(
         &active_config,
-        format!("user_setting: preserve\nskills:\n  customDirectories:\n    - {package_root_path}\n"),
+        format!(
+            "user_setting: preserve\nskills:\n  customDirectories:\n    - {package_root_path}\n"
+        ),
     )
     .expect("failed to re-register the package path as a user root");
     fs::write(&managed, managed_bytes).expect("failed to resolve managed-file conflict");
@@ -5448,13 +5451,15 @@ fn remove_partial_removal_discharges_absent_package_skills_root() {
         after_retry.contains("user_setting: preserve"),
         "retry did not preserve user config:\n{after_retry}"
     );
-    assert!(!managed.exists(), "retry did not remove the unchanged managed file");
+    assert!(
+        !managed.exists(),
+        "retry did not remove the unchanged managed file"
+    );
     assert!(
         !manifest.exists(),
         "completed retry left stale ownership active"
     );
 }
-
 
 #[test]
 fn sibling_alias_merge_prior_excludes_sibling_owned_skills_root() {
@@ -5825,10 +5830,8 @@ fn sibling_owned_skills_root_does_not_block_precedence_remove_restoration() {
         "package-precedence install did not carry forward the sibling-owned root:\n{after_package_install}"
     );
 
-    let package_removed = run_cli_without_agent_dir(
-        &temp,
-        &["remove", "--install-id", "precedence-package"],
-    );
+    let package_removed =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "precedence-package"]);
     assert_success(&package_removed);
     let after_package_remove =
         fs::read_to_string(&active_config).expect("package removal deleted active config");
@@ -5837,7 +5840,9 @@ fn sibling_owned_skills_root_does_not_block_precedence_remove_restoration() {
         "package removal failed to restore prior user config entries:\n{after_package_remove}"
     );
     assert_eq!(
-        after_package_remove.matches(user_root_path.as_str()).count(),
+        after_package_remove
+            .matches(user_root_path.as_str())
+            .count(),
         1,
         "package removal lost or duplicated the prior user-owned skills root:\n{after_package_remove}"
     );
@@ -5849,7 +5854,9 @@ fn sibling_owned_skills_root_does_not_block_precedence_remove_restoration() {
         "package removal lost or duplicated the other prior user-owned skills root:\n{after_package_remove}"
     );
     assert_eq!(
-        after_package_remove.matches(sibling_root_path.as_str()).count(),
+        after_package_remove
+            .matches(sibling_root_path.as_str())
+            .count(),
         1,
         "package removal lost or duplicated the sibling-owned skills root:\n{after_package_remove}"
     );
@@ -5946,7 +5953,9 @@ fn package_precedence_remove_preserves_user_duplicate_of_sibling_skills_root() {
         "install did not apply package precedence:\n{after_package_install}"
     );
     assert_eq!(
-        after_package_install.matches(package_root_path.as_str()).count(),
+        after_package_install
+            .matches(package_root_path.as_str())
+            .count(),
         1,
         "package-precedence install did not register its package root:\n{after_package_install}"
     );
@@ -5977,7 +5986,6 @@ fn package_precedence_remove_preserves_user_duplicate_of_sibling_skills_root() {
         "package removal retained its package-owned root:\n{after_remove}"
     );
 }
-
 
 #[test]
 fn remove_withdraws_duplicate_package_owned_skills_roots_after_user_edit() {
@@ -6074,6 +6082,10 @@ fn preexisting_cli_extra_skills_root_survives_remove_after_live_list_edit() {
         ],
     );
     assert_success(&installed);
+    assert!(
+        agent_dir.join("config.yml.new").is_file(),
+        "default candidate install did not publish the package config"
+    );
     let after_install =
         fs::read_to_string(&active_config).expect("install removed active user config");
     assert_eq!(
@@ -6093,6 +6105,10 @@ fn preexisting_cli_extra_skills_root_survives_remove_after_live_list_edit() {
         &["remove", "--install-id", "preexisting-cli-skills-root"],
     );
     assert_success(&removed);
+    assert!(
+        !agent_dir.join("config.yml.new").exists(),
+        "remove retained the package config candidate"
+    );
     let after_remove =
         fs::read_to_string(&active_config).expect("remove deleted the edited user config");
     for (path, description) in [
@@ -6108,6 +6124,376 @@ fn preexisting_cli_extra_skills_root_survives_remove_after_live_list_edit() {
             "remove lost or duplicated {description} ({path}):\n{after_remove}"
         );
     }
+}
+#[test]
+fn preexisting_extra_skills_roots_survive_merge_and_replace_update_remove() {
+    let modes: [(&str, &[&str]); 2] = [
+        ("merge", &["--config-merge"]),
+        ("replace", &["--config-replace"]),
+    ];
+
+    for (mode, mode_args) in modes {
+        let temp = TestDir::new();
+        let agent_dir = temp.0.join("agent");
+        fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+        let active_config = agent_dir.join("config.yml");
+
+        let requested_root = temp.0.join("preexisting-requested-skills");
+        let package_root = temp.0.join("package-skills");
+        for root in [&requested_root, &package_root] {
+            fs::create_dir_all(root).expect("failed to create skills root");
+        }
+        let requested_root_path = resolve_test_path(&requested_root);
+        let package_root_path = resolve_test_path(&package_root);
+        let requested_root_arg = requested_root.to_str().expect("skills path is not UTF-8");
+        let original_config = format!(
+            "local: pre-install\nskills:\n  customDirectories:\n    - {requested_root_path}\n"
+        );
+        fs::write(&active_config, &original_config).expect("failed to seed user config");
+        let source = local_profile_source(
+            &temp,
+            &format!("package: true\nskills:\n  customDirectories:\n    - {package_root_path}\n"),
+            &[],
+        );
+        let install_id = format!("preexisting-extra-root-{mode}");
+
+        let mut install_args = vec!["--install-id", install_id.as_str()];
+        install_args.extend_from_slice(mode_args);
+        install_args.extend(["--extra-skills-dir", requested_root_arg]);
+        let installed = install_from_source(&temp, &agent_dir, &source, &install_args);
+        assert_success(&installed);
+
+        let updated = run_cli_without_agent_dir(
+            &temp,
+            &["update", "--install-id", install_id.as_str(), mode_args[0]],
+        );
+        assert_success(&updated);
+        let after_update =
+            fs::read_to_string(&active_config).expect("update removed the active config");
+        assert_eq!(
+            after_update.matches(requested_root_path.as_str()).count(),
+            1,
+            "{mode} update lost or duplicated the pre-install requested root:\n{after_update}"
+        );
+        assert_eq!(
+            after_update.matches(package_root_path.as_str()).count(),
+            1,
+            "{mode} update lost or duplicated the package root:\n{after_update}"
+        );
+
+        let removed =
+            run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id.as_str()]);
+        assert_success(&removed);
+        let after_remove =
+            fs::read_to_string(&active_config).expect("remove deleted the active config");
+        assert_eq!(
+            after_remove.matches(requested_root_path.as_str()).count(),
+            1,
+            "{mode} remove lost or duplicated the root that predated install:\n{after_remove}"
+        );
+        assert!(
+            !after_remove.contains(package_root_path.as_str()),
+            "{mode} remove retained its package-owned root:\n{after_remove}"
+        );
+        assert!(
+            after_remove.contains("local: pre-install"),
+            "{mode} remove lost the original user config:\n{after_remove}"
+        );
+    }
+}
+
+#[test]
+fn removing_install_does_not_restore_deleted_duplicate_sibling_root() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "local: initial-user\n").expect("failed to seed user config");
+
+    let sibling_root = temp.0.join("sibling-owned-skills");
+    let package_root = temp.0.join("selected-package-skills");
+    fs::create_dir_all(&sibling_root).expect("failed to create sibling skills root");
+    fs::create_dir_all(&package_root).expect("failed to create package skills root");
+    let sibling_root_path = resolve_test_path(&sibling_root);
+    let package_root_path = resolve_test_path(&package_root);
+    let sibling_root_arg = sibling_root.to_str().expect("skills path is not UTF-8");
+
+    let sibling_install_id = "deleted-sibling-root-owner";
+    let sibling_source = local_named_profile_source(
+        &temp,
+        "deleted-sibling-root-source",
+        "digital-product-studio-plus",
+        "sibling: true\n",
+        &[],
+    );
+    let sibling_source_arg = sibling_source
+        .to_str()
+        .expect("sibling source path is not UTF-8");
+    let sibling_installed = run_cli(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            "digital-product-studio-plus",
+            "--source",
+            sibling_source_arg,
+            "--install-id",
+            sibling_install_id,
+            "--config-merge",
+            "--extra-skills-dir",
+            sibling_root_arg,
+        ],
+    );
+    assert_success(&sibling_installed);
+
+    let sibling_manifest = manifest_path(&temp, &agent_dir);
+    let sibling_ownership: serde_json::Value = serde_json::from_slice(
+        &fs::read(&sibling_manifest).expect("sibling ownership manifest is missing"),
+    )
+    .expect("sibling ownership manifest is invalid JSON");
+    assert!(
+        sibling_ownership["config_skill_dirs"]
+            .as_array()
+            .is_some_and(|roots| roots
+                .iter()
+                .any(|root| root.as_str() == Some(sibling_root_path.as_str()))),
+        "sibling install did not own its registered root:\n{sibling_ownership}"
+    );
+
+    let after_sibling =
+        fs::read_to_string(&active_config).expect("sibling install removed active config");
+    let duplicate_sibling_config = format!("{after_sibling}    - {sibling_root_path}\n");
+    fs::write(&active_config, &duplicate_sibling_config)
+        .expect("failed to add a duplicate sibling-root registration");
+    assert_eq!(
+        duplicate_sibling_config
+            .matches(sibling_root_path.as_str())
+            .count(),
+        2,
+        "test setup did not contain both sibling-root occurrences"
+    );
+
+    let selected_source = local_profile_source(
+        &temp,
+        &format!(
+            "local: selected-package\nskills:\n  customDirectories:\n    - {package_root_path}\n"
+        ),
+        &[],
+    );
+    let selected_installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &selected_source,
+        &[
+            "--install-id",
+            "selected-root-removal",
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+        ],
+    );
+    assert_success(&selected_installed);
+    let after_selected =
+        fs::read_to_string(&active_config).expect("selected install removed active config");
+    assert_eq!(
+        after_selected.matches(sibling_root_path.as_str()).count(),
+        2,
+        "selected install did not preserve both sibling-root occurrences:\n{after_selected}"
+    );
+
+    let user_edit =
+        format!("local: user-edited\nskills:\n  customDirectories:\n    - {package_root_path}\n");
+    fs::write(&active_config, &user_edit).expect("failed to delete sibling-root occurrences");
+    assert!(
+        !fs::read_to_string(&active_config)
+            .expect("active config disappeared after user edit")
+            .contains(sibling_root_path.as_str()),
+        "test setup did not delete every sibling-root occurrence"
+    );
+
+    let removed =
+        run_cli_without_agent_dir(&temp, &["remove", "--install-id", "selected-root-removal"]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the edited user config");
+    assert!(
+        after_remove.contains("local: user-edited"),
+        "remove discarded the user's unrelated config edit:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(sibling_root_path.as_str()),
+        "remove resurrected the sibling-owned root after every live occurrence was deleted:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(package_root_path.as_str()),
+        "remove retained the selected install's package-owned root:\n{after_remove}"
+    );
+}
+
+#[test]
+fn extra_skills_root_addition_normalizes_null_skills_mappings() {
+    let shapes = [
+        ("null-skills", "skills: null\nlocal: keep\n"),
+        (
+            "null-custom-directories",
+            "skills:\n  customDirectories: null\nlocal: keep\n",
+        ),
+    ];
+
+    for (install_id, initial_config) in shapes {
+        let temp = TestDir::new();
+        let agent_dir = temp.0.join("agent");
+        fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+        let active_config = agent_dir.join("config.yml");
+        fs::write(&active_config, initial_config).expect("failed to seed active config");
+        let extra_root = temp.0.join("extra-skills");
+        fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+        let extra_root_path = resolve_test_path(&extra_root);
+        let extra_root_arg = extra_root.to_str().expect("skills path is not UTF-8");
+        let source = local_profile_source(&temp, "package: true\n", &[]);
+
+        let installed = install_from_source(
+            &temp,
+            &agent_dir,
+            &source,
+            &[
+                "--install-id",
+                install_id,
+                "--extra-skills-dir",
+                extra_root_arg,
+            ],
+        );
+        assert_success(&installed);
+        let active = fs::read_to_string(&active_config).expect("install removed the active config");
+        assert_eq!(
+            active.matches(extra_root_path.as_str()).count(),
+            1,
+            "{install_id} did not register the requested root exactly once:\n{active}"
+        );
+        assert!(
+            active.contains("skills:") && active.contains("customDirectories:"),
+            "{install_id} did not materialize the required skills mappings:\n{active}"
+        );
+        assert!(
+            active.contains(&format!("    - {extra_root_path}")),
+            "{install_id} did not materialize customDirectories as a sequence:\n{active}"
+        );
+    }
+}
+
+#[test]
+fn remove_handles_owned_root_exposed_through_yaml_merge_key() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(&active_config, "local: keep\n").expect("failed to seed active config");
+
+    let extra_root = temp.0.join("merge-key-owned-skills");
+    fs::create_dir_all(&extra_root).expect("failed to create extra skills root");
+    let extra_root_path = resolve_test_path(&extra_root);
+    let extra_root_arg = extra_root.to_str().expect("skills path is not UTF-8");
+    let install_id = "merge-key-owned-root";
+    let source = local_profile_source(&temp, "package: true\n", &[]);
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            install_id,
+            "--extra-skills-dir",
+            extra_root_arg,
+        ],
+    );
+    assert_success(&installed);
+
+    let merged_config = format!(
+        "shared_skills: &shared_skills\n  customDirectories:\n    - {extra_root_path}\nskills:\n  <<: *shared_skills\nlocal: keep\n"
+    );
+    fs::write(&active_config, &merged_config)
+        .expect("failed to expose owned root through merge key");
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    if removed.status.success() {
+        let after_remove =
+            fs::read_to_string(&active_config).expect("successful remove deleted active config");
+        assert!(
+            !after_remove.contains(extra_root_path.as_str()),
+            "successful remove retained the owned root exposed through a YAML merge key:\n{after_remove}"
+        );
+    } else {
+        let diagnostic = output_text(&removed);
+        let lower_diagnostic = diagnostic.to_ascii_lowercase();
+        assert!(
+            diagnostic.contains(extra_root_path.as_str())
+                || lower_diagnostic.contains("merge")
+                || lower_diagnostic.contains("customdirectories"),
+            "remove failed without identifying the merge-key ownership problem:\n{diagnostic}"
+        );
+        let ownership_path = manifest_path(&temp, &agent_dir);
+        let ownership: serde_json::Value = serde_json::from_slice(
+            &fs::read(&ownership_path).expect("failed remove discarded the ownership manifest"),
+        )
+        .expect("ownership manifest is invalid JSON after refused remove");
+        assert!(
+            ownership["config_skill_dirs"]
+                .as_array()
+                .is_some_and(|roots| roots
+                    .iter()
+                    .any(|root| root.as_str() == Some(extra_root_path.as_str()))),
+            "failed remove dropped ownership of the merge-key-exposed root:\n{ownership}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_skills_dir_rejects_resolved_non_utf8_path_without_persisting_it_lossily() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let original_config = b"local: unchanged\n";
+    fs::write(&active_config, original_config).expect("failed to seed active config");
+    let non_utf8_root = temp.0.join(OsString::from_vec(b"non-utf8-\xFF".to_vec()));
+    fs::create_dir_all(&non_utf8_root).expect("failed to create non-UTF-8 skills root");
+    let source = local_profile_source(
+        &temp,
+        "package: true\n",
+        &[("agents/managed.md", b"package-owned file\n")],
+    );
+
+    let mut command = cli_command(&temp, Path::new(env!("CARGO_MANIFEST_DIR")));
+    command
+        .args(["install", "--profile", PROFILE, "--source"])
+        .arg(&source)
+        .arg("--agent-dir")
+        .arg(&agent_dir)
+        .arg("--extra-skills-dir")
+        .arg(&non_utf8_root);
+    let output = command.output().expect("failed to execute omp-profile");
+    assert!(
+        !output.status.success(),
+        "install accepted a resolved non-UTF-8 --extra-skills-dir path"
+    );
+    assert_eq!(
+        fs::read(&active_config).expect("active config disappeared"),
+        original_config,
+        "rejected non-UTF-8 path changed the active config"
+    );
+    assert!(
+        !agent_dir.join("agents/managed.md").exists(),
+        "rejected non-UTF-8 path partially installed profile files"
+    );
+    assert!(
+        !agent_dir.join("config.yml.new").exists(),
+        "rejected non-UTF-8 path published a package config candidate"
+    );
+    assert!(
+        !manifest_path(&temp, &agent_dir).exists(),
+        "rejected non-UTF-8 path persisted an install manifest"
+    );
 }
 
 #[test]
@@ -6440,7 +6826,6 @@ fn extra_skills_dirs_dry_run_json_plans_without_side_effects() {
     fs::create_dir_all(temp.0.join("xdg-config"))
         .expect("failed to create isolated XDG_CONFIG_HOME");
     let before = filesystem_entry_snapshot(&temp.0);
-
 
     let output = install_from_source(
         &temp,

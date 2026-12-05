@@ -258,8 +258,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // The key restoration below sets them aside so they are neither
     // mistaken for a user edit nor dropped with this install's own
     // entries.
-    let sibling_skill_dirs =
-        sibling_owned_skill_dirs(state_anchor, &agent_dir, &manifest_path)?;
+    let sibling_skill_dirs = sibling_owned_skill_dirs(state_anchor, &agent_dir, &manifest_path)?;
     let skills_leaf: PathKey = vec![
         skilldirs::SKILLS_KEY.to_string(),
         skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
@@ -570,14 +569,33 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     // so removal returns the user's prior entries
                     // without unregistering the sibling's roots.
                     let mut sibling_carried: Vec<Value> = Vec::new();
+                    // Occurrence counts of sibling-owned roots in the
+                    // live leaf, taken before the set-aside below: when
+                    // the prior value is restored, sibling-owned roots
+                    // re-enter it at exactly the multiplicity still
+                    // live — never more. A root the user deleted from
+                    // the live list since install is not resurrected
+                    // from the prior snapshot; the sibling install owns
+                    // it and re-registers it on its own update.
+                    let mut live_sibling_counts: Vec<(String, usize)> = Vec::new();
                     let adjusted = if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
                         if let Value::Seq(items) = current {
+                            for root in sibling_skill_dirs.keys() {
+                                live_sibling_counts.push((
+                                    root.clone(),
+                                    items
+                                        .iter()
+                                        .filter(
+                                            |item| matches!(item, Value::Str(text) if text == root),
+                                        )
+                                        .count(),
+                                ));
+                            }
                             let mut items = items.clone();
                             for root in sibling_skill_dirs.keys() {
-                                if let Some(position) = items
-                                    .iter()
-                                    .position(|item| matches!(item, Value::Str(text) if text == root))
-                                {
+                                if let Some(position) = items.iter().position(
+                                    |item| matches!(item, Value::Str(text) if text == root),
+                                ) {
                                     sibling_carried.push(items.remove(position));
                                 }
                             }
@@ -640,16 +658,44 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         // unless sibling-carried roots must still land in
                         // the restored leaf.
                         None | Some(None) => {
-                            if sibling_carried.is_empty() {
+                            if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                                let restored: Vec<Value> = live_sibling_counts
+                                    .iter()
+                                    .flat_map(|(root, count)| {
+                                        std::iter::repeat(Value::Str(root.clone())).take(*count)
+                                    })
+                                    .collect();
+                                if restored.is_empty() {
+                                    deleted_keys.push(parts.clone());
+                                } else {
+                                    restored_keys.push((parts.clone(), Value::Seq(restored)));
+                                }
+                            } else if sibling_carried.is_empty() {
                                 deleted_keys.push(parts.clone());
                             } else {
-                                restored_keys
-                                    .push((parts.clone(), Value::Seq(sibling_carried)));
+                                restored_keys.push((parts.clone(), Value::Seq(sibling_carried)));
                             }
                         }
                         Some(Some(prior)) => {
                             let mut restored = prior.clone();
-                            if let Value::Seq(items) = &mut restored {
+                            if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                                if let Value::Seq(items) = &mut restored {
+                                    // Sibling-owned roots are re-added
+                                    // at their live multiplicity; the
+                                    // prior snapshot's occurrences would
+                                    // resurrect roots the user has
+                                    // since deleted.
+                                    items.retain(|item| {
+                                        !matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                    });
+                                    for (root, count) in &live_sibling_counts {
+                                        items.extend(
+                                            std::iter::repeat(Value::Str(root.clone()))
+                                                .take(*count),
+                                        );
+                                    }
+                                }
+                            } else if let Value::Seq(items) = &mut restored {
                                 items.extend(sibling_carried);
                             }
                             restored_keys.push((parts.clone(), restored));
@@ -1184,10 +1230,8 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     }
                     let mut removals: Vec<String> = Vec::new();
                     for (entry, count) in counts {
-                        let available = present
-                            .iter()
-                            .filter(|held| held.as_str() == entry)
-                            .count();
+                        let available =
+                            present.iter().filter(|held| held.as_str() == entry).count();
                         for _ in 0..count.min(available) {
                             removals.push(entry.to_string());
                         }

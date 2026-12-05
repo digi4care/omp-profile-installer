@@ -120,7 +120,7 @@ user-edited selected named profile, only those entries — plus any
 `--extra-skills-dir` roots passed on the command line — are added to the
 active config, after a timestamped backup and via an atomic write, while
 every unrelated config value is preserved and both registrations are
-tracked for update cleanup.
+tracked for reconciliation on `update` and withdrawal on `remove`.
 
 </td>
 <td width="33%" valign="top">
@@ -615,9 +615,11 @@ accepted with a warning and never created. When the package's own
 `agent/config.yml` also declares `skills.customDirectories`, the selected
 config mode's result is applied first and the installer's roots are appended
 after it. Ownership then splits at the entry level: only the CLI-added roots
-are the installer's own registrations, each tracked individually and
-withdrawn by `remove`, while package-provided `skills.customDirectories`
-values continue to follow the selected config mode's normal lifecycle —
+are the installer's own registrations, each tracked individually,
+reconciled on every `update` (omitting the flag on a later `update` does
+not withdraw them), and withdrawn only by `remove`, while
+package-provided `skills.customDirectories` values continue to follow the
+selected config mode's normal lifecycle —
 under merge mode that includes its usual removal and restoration on
 `remove`. One caveat: a project-level `.omp/config.yml` that sets
 `skills.customDirectories` replaces the profile-level array rather than

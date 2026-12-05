@@ -2268,6 +2268,27 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if Some(live) == value::resolve_path(&package_model, parts) {
                     continue; // already matches the new source: graft is a no-op
                 }
+                // A divergent skills root list is reconciled entry by
+                // entry like the extensions list instead of being
+                // preserved wholesale: the live entries are user
+                // content and stay in order, but the package's newly
+                // declared roots must still land, so they are appended
+                // when the live list does not already carry them.
+                // Preserving the live list verbatim would silently drop
+                // every package root this install never registered.
+                if *parts == skills_leaf
+                    && let (Value::Seq(live_items), Some(Value::Seq(package_items))) =
+                        (live, value::resolve_path(&package_model, parts))
+                {
+                    let mut reconciled = live_items.clone();
+                    for entry in package_items {
+                        if !reconciled.contains(entry) {
+                            reconciled.push(entry.clone());
+                        }
+                    }
+                    preserved_values.push((parts.clone(), Value::Seq(reconciled)));
+                    continue;
+                }
                 preserved_values.push((parts.clone(), live.clone()));
             }
             if matches!(precedence, MergePrecedence::TargetProfile)
@@ -2834,6 +2855,20 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if profile_preserved_leafs.contains(parts)
                     || existing_profile_preserved.contains(parts)
                 {
+                    // Exception: a profile-preserved skills leaf is
+                    // still tracked through `installed` (never through
+                    // `prior` — the user's entries are not this
+                    // install's to restore). The update reconciliation
+                    // unions the package's roots into the preserved
+                    // value, and remove withdraws exactly that tracked
+                    // share entry by entry, so the package's roots do
+                    // not survive the removal beside the user's.
+                    if *parts == skills_leaf && !installed_values.contains_key(parts) {
+                        installed_values.insert(
+                            parts.clone(),
+                            value::resolve_path(&package_model, parts).cloned(),
+                        );
+                    }
                     continue;
                 }
                 let installed = value::resolve_path(&package_model, parts).cloned();
@@ -2951,6 +2986,14 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         && (config_created_by_run
             || config_refreshed_by_run
             || installed_values.contains_key(&skills_leaf))
+        // A profile-preserved skills leaf keeps the bare package value
+        // as its tracked baseline: augmenting it with the run's
+        // appended roots would let a live leaf holding only user
+        // entries read as fully installed, and remove would restore
+        // the (unrecorded) prior wholesale, deleting the user's
+        // registrations.
+        && !profile_preserved_leafs.contains(&skills_leaf)
+        && !existing_profile_preserved.contains(&skills_leaf)
     {
         let candidate_in_place = matches!(opts.config_mode, ConfigMode::Candidate)
             && !config_created_by_run
@@ -3184,22 +3227,42 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     if let ConfigMode::Replace = opts.config_mode
         && let Some(hash) = &replace_replaced_hash
     {
-        manifest["config_replace"] = json!({
-            "replaced_sha256": hash,
-            "backup_text": replace_backup_text,
-            "backup_extensions": Json::Array(
-                replace_backup_extensions
-                    .iter()
-                    .map(|entry| Json::String(entry.clone()))
-                    .collect(),
-            ),
-            "backup_skill_dirs": Json::Array(
-                replace_backup_skill_dirs
-                    .iter()
-                    .map(|entry| Json::String(entry.clone()))
-                    .collect(),
-            ),
-        });
+        if let Some(existing_replace) = existing_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.get("config_replace"))
+        {
+            // A replace update supersedes the recorded replacement but
+            // never the recovery copy: remove restores the backup only
+            // while the live config still matches `replaced_sha256`, so
+            // the hash tracks the newest replacement while the backup
+            // stays the config as it was before this install first
+            // replaced it. Rewriting the backup to the pre-update bytes
+            // would make remove resurrect this install's own earlier
+            // replacement — including registrations the install itself
+            // added — instead of the user's pre-install config.
+            let mut section = existing_replace.clone();
+            if let Some(object) = section.as_object_mut() {
+                object.insert("replaced_sha256".to_string(), Json::String(hash.clone()));
+            }
+            manifest["config_replace"] = section;
+        } else {
+            manifest["config_replace"] = json!({
+                "replaced_sha256": hash,
+                "backup_text": replace_backup_text,
+                "backup_extensions": Json::Array(
+                    replace_backup_extensions
+                        .iter()
+                        .map(|entry| Json::String(entry.clone()))
+                        .collect(),
+                ),
+                "backup_skill_dirs": Json::Array(
+                    replace_backup_skill_dirs
+                        .iter()
+                        .map(|entry| Json::String(entry.clone()))
+                        .collect(),
+                ),
+            });
+        }
     } else if let Some(existing_replace) = existing_manifest
         .as_ref()
         .and_then(|manifest| manifest.get("config_replace"))
