@@ -590,8 +590,48 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     };
                     let current = adjusted.as_ref().unwrap_or(current);
                     if current != &installed {
-                        preserved_entries.push((parts.clone(), "edited"));
-                        continue;
+                        // The sibling set-aside above removes only the
+                        // sibling's own occurrence of each root; a user's
+                        // duplicate of a sibling-owned root survives the
+                        // same carry and is recorded in the prior value,
+                        // not in this install's baseline. Before reading
+                        // the divergence as a user edit, discount those
+                        // prior-held duplicate occurrences: otherwise a
+                        // single surviving duplicate preserves the whole
+                        // leaf as "edited" and every other prior entry
+                        // the merge graft displaced — never carried into
+                        // the live leaf — is lost with it.
+                        let mut explained = false;
+                        if parts == &skills_leaf
+                            && !sibling_skill_dirs.is_empty()
+                            && let Value::Seq(live_items) = current
+                        {
+                            let mut leftover = live_items.clone();
+                            if let Value::Seq(installed_items) = &installed {
+                                for item in installed_items {
+                                    if let Some(position) =
+                                        leftover.iter().position(|held| held == item)
+                                    {
+                                        leftover.remove(position);
+                                    }
+                                }
+                            }
+                            if let Some(Some(Value::Seq(prior_items))) = prior_values.get(parts) {
+                                for item in prior_items {
+                                    if matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                        && let Some(position) =
+                                            leftover.iter().position(|held| held == item)
+                                    {
+                                        leftover.remove(position);
+                                    }
+                                }
+                            }
+                            explained = leftover.is_empty();
+                        }
+                        if !explained {
+                            preserved_entries.push((parts.clone(), "edited"));
+                            continue;
+                        }
                     }
                     restored_set.insert(parts.clone());
                     match prior_values.get(parts) {
