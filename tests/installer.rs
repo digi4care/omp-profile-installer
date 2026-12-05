@@ -5531,6 +5531,254 @@ fn merge_profile_precedence_remove_restores_user_owned_cli_appended_skills_root(
 }
 
 #[test]
+fn merge_package_precedence_remove_restores_user_config_when_cli_root_was_preexisting() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let user_root = temp.0.join("user-skills");
+    let other_user_root = temp.0.join("other-user-skills");
+    let package_root = temp.0.join("package-skills");
+    for root in [&user_root, &other_user_root, &package_root] {
+        fs::create_dir_all(root).expect("failed to create skills root");
+    }
+    let user_root_path = resolve_test_path(&user_root);
+    let other_user_root_path = resolve_test_path(&other_user_root);
+    let package_root_path = resolve_test_path(&package_root);
+    let user_root_arg = user_root.to_str().expect("skills path is not UTF-8");
+    let original_config = format!(
+        "local: user\nkeep: true\nskills:\n  customDirectories:\n    - {user_root_path}\n    - {other_user_root_path}\n"
+    );
+    fs::write(&active_config, &original_config).expect("failed to seed user config");
+    let source = local_profile_source(
+        &temp,
+        &format!("local: profile\nskills:\n  customDirectories:\n    - {package_root_path}\n"),
+        &[],
+    );
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "package-precedence-root-remove",
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+            "--extra-skills-dir",
+            user_root_arg,
+        ],
+    );
+    assert_success(&installed);
+    let after_install =
+        fs::read_to_string(&active_config).expect("install removed active user config");
+    assert!(
+        after_install.contains("local: profile"),
+        "package precedence did not apply the package config:\n{after_install}"
+    );
+    assert_eq!(
+        after_install.matches(user_root_path.as_str()).count(),
+        1,
+        "install lost or duplicated the pre-existing CLI-requested root:\n{after_install}"
+    );
+    assert_eq!(
+        after_install.matches(package_root_path.as_str()).count(),
+        1,
+        "install did not register the package-declared root:\n{after_install}"
+    );
+    assert!(
+        !after_install.contains(other_user_root_path.as_str()),
+        "install unexpectedly retained the non-requested prior root:\n{after_install}"
+    );
+
+    let removed = run_cli_without_agent_dir(
+        &temp,
+        &["remove", "--install-id", "package-precedence-root-remove"],
+    );
+    assert_success(&removed);
+    assert_eq!(
+        fs::read(&active_config).expect("remove deleted the original user config"),
+        original_config.as_bytes(),
+        "remove failed to restore prior user entries when the CLI root was already registered"
+    );
+}
+
+#[test]
+fn sibling_owned_skills_root_does_not_block_precedence_remove_restoration() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let user_root = temp.0.join("user-skills");
+    let other_user_root = temp.0.join("other-user-skills");
+    let sibling_root = temp.0.join("sibling-skills");
+    let package_root = temp.0.join("package-skills");
+    for root in [&user_root, &other_user_root, &sibling_root, &package_root] {
+        fs::create_dir_all(root).expect("failed to create skills root");
+    }
+    let user_root_path = resolve_test_path(&user_root);
+    let other_user_root_path = resolve_test_path(&other_user_root);
+    let sibling_root_path = resolve_test_path(&sibling_root);
+    let package_root_path = resolve_test_path(&package_root);
+    let sibling_root_arg = sibling_root.to_str().expect("skills path is not UTF-8");
+    let original_config = format!(
+        "local: user\nkeep: true\nskills:\n  customDirectories:\n    - {user_root_path}\n    - {other_user_root_path}\n"
+    );
+    fs::write(&active_config, &original_config).expect("failed to seed user config");
+    let sibling_source = local_named_profile_source(
+        &temp,
+        "precedence-sibling-source",
+        "digital-product-studio-plus",
+        "sibling: true\n",
+        &[],
+    );
+    let package_source = local_profile_source(
+        &temp,
+        &format!("local: package\nskills:\n  customDirectories:\n    - {package_root_path}\n"),
+        &[],
+    );
+    let sibling_source_arg = sibling_source
+        .to_str()
+        .expect("sibling source path is not UTF-8");
+
+    let sibling_installed = run_cli(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            "digital-product-studio-plus",
+            "--source",
+            sibling_source_arg,
+            "--install-id",
+            "precedence-sibling",
+            "--config-merge",
+            "--extra-skills-dir",
+            sibling_root_arg,
+        ],
+    );
+    assert_success(&sibling_installed);
+    let package_installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &package_source,
+        &[
+            "--install-id",
+            "precedence-package",
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+        ],
+    );
+    assert_success(&package_installed);
+    let after_package_install =
+        fs::read_to_string(&active_config).expect("package install removed active config");
+    assert!(
+        after_package_install.contains(sibling_root_path.as_str()),
+        "package-precedence install did not carry forward the sibling-owned root:\n{after_package_install}"
+    );
+
+    let package_removed = run_cli_without_agent_dir(
+        &temp,
+        &["remove", "--install-id", "precedence-package"],
+    );
+    assert_success(&package_removed);
+    let after_package_remove =
+        fs::read_to_string(&active_config).expect("package removal deleted active config");
+    assert!(
+        after_package_remove.contains("local: user") && after_package_remove.contains("keep: true"),
+        "package removal failed to restore prior user config entries:\n{after_package_remove}"
+    );
+    assert_eq!(
+        after_package_remove.matches(user_root_path.as_str()).count(),
+        1,
+        "package removal lost or duplicated the prior user-owned skills root:\n{after_package_remove}"
+    );
+    assert_eq!(
+        after_package_remove
+            .matches(other_user_root_path.as_str())
+            .count(),
+        1,
+        "package removal lost or duplicated the other prior user-owned skills root:\n{after_package_remove}"
+    );
+    assert_eq!(
+        after_package_remove.matches(sibling_root_path.as_str()).count(),
+        1,
+        "package removal lost or duplicated the sibling-owned skills root:\n{after_package_remove}"
+    );
+    assert!(
+        !after_package_remove.contains(package_root_path.as_str()),
+        "package removal retained its package-owned skills root:\n{after_package_remove}"
+    );
+}
+
+#[test]
+fn remove_withdraws_duplicate_package_owned_skills_roots_after_user_edit() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    let original_config = "keep: user\n";
+    fs::write(&active_config, original_config).expect("failed to seed user config");
+    let package_root = temp.0.join("duplicate-package-skills");
+    fs::create_dir_all(&package_root).expect("failed to create package skills root");
+    let package_root_path = resolve_test_path(&package_root);
+    let user_root = temp.0.join("user-added-skills");
+    fs::create_dir_all(&user_root).expect("failed to create user skills root");
+    let user_root_path = resolve_test_path(&user_root);
+    let source = local_profile_source(
+        &temp,
+        &format!(
+            "skills:\n  customDirectories:\n    - {package_root_path}\n    - {package_root_path}\n"
+        ),
+        &[],
+    );
+
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &[
+            "--install-id",
+            "duplicate-package-skills",
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+        ],
+    );
+    assert_success(&installed);
+    let after_install =
+        fs::read_to_string(&active_config).expect("install removed active user config");
+    assert_eq!(
+        after_install.matches(package_root_path.as_str()).count(),
+        2,
+        "install did not register both package-declared occurrences:\n{after_install}"
+    );
+    let edited_config = format!(
+        "keep: user\nskills:\n  customDirectories:\n    - {package_root_path}\n    - {package_root_path}\n    - {user_root_path}\n"
+    );
+    fs::write(&active_config, edited_config).expect("failed to add a user skills registration");
+
+    let removed = run_cli_without_agent_dir(
+        &temp,
+        &["remove", "--install-id", "duplicate-package-skills"],
+    );
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the original user config");
+    assert_eq!(
+        after_remove.matches(user_root_path.as_str()).count(),
+        1,
+        "remove lost or duplicated the user-added skills root:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(package_root_path.as_str()),
+        "remove left an unowned package-root registration after withdrawing duplicate occurrences:\n{after_remove}"
+    );
+}
+
+#[test]
 fn preexisting_cli_extra_skills_root_survives_remove_after_live_list_edit() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");

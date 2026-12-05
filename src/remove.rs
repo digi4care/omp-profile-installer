@@ -26,6 +26,7 @@ use crate::extensions;
 use crate::fsx;
 use crate::install::{
     CONFIG_NEW_NAME, legacy_backup_owned_extensions, legacy_owned_extensions, resolve_agent_dir,
+    sibling_owned_skill_dirs,
 };
 use crate::profile;
 use crate::registry;
@@ -250,6 +251,19 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // paths and config keys they still own are released from this
     // manifest without being deleted or restored.
     let cross_alias = registry::cross_alias_ownership(state_anchor, &agent_dir, &manifest_path)?;
+
+    // Sibling-owned external skills roots: a merge install carries
+    // them forward into the live `skills.customDirectories` leaf, one
+    // occurrence per root, without recording them in this manifest.
+    // The key restoration below sets them aside so they are neither
+    // mistaken for a user edit nor dropped with this install's own
+    // entries.
+    let sibling_skill_dirs =
+        sibling_owned_skill_dirs(state_anchor, &agent_dir, &manifest_path)?;
+    let skills_leaf: PathKey = vec![
+        skilldirs::SKILLS_KEY.to_string(),
+        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
+    ];
 
     let mut manifest = manifest;
     let owned_files = validated_file_map(&manifest, "files")?;
@@ -546,6 +560,35 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         .get(parts)
                         .and_then(|value| value.clone())
                         .unwrap_or(Value::Null);
+                    // A sibling alias's external skills roots are
+                    // carried forward into the live leaf by the merge
+                    // install, one occurrence per root: they are
+                    // neither user content nor this install's own
+                    // registration. Set them aside before the edited
+                    // check — the recorded baseline never includes
+                    // them — and re-append them to the restored value,
+                    // so removal returns the user's prior entries
+                    // without unregistering the sibling's roots.
+                    let mut sibling_carried: Vec<Value> = Vec::new();
+                    let adjusted = if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                        if let Value::Seq(items) = current {
+                            let mut items = items.clone();
+                            for root in sibling_skill_dirs.keys() {
+                                if let Some(position) = items
+                                    .iter()
+                                    .position(|item| matches!(item, Value::Str(text) if text == root))
+                                {
+                                    sibling_carried.push(items.remove(position));
+                                }
+                            }
+                            Some(Value::Seq(items))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let current = adjusted.as_ref().unwrap_or(current);
                     if current != &installed {
                         preserved_entries.push((parts.clone(), "edited"));
                         continue;
@@ -553,10 +596,23 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     restored_set.insert(parts.clone());
                     match prior_values.get(parts) {
                         // Key not recorded, or recorded as absent because the
-                        // user did not have it at install time: delete it.
-                        None | Some(None) => deleted_keys.push(parts.clone()),
+                        // user did not have it at install time: delete it —
+                        // unless sibling-carried roots must still land in
+                        // the restored leaf.
+                        None | Some(None) => {
+                            if sibling_carried.is_empty() {
+                                deleted_keys.push(parts.clone());
+                            } else {
+                                restored_keys
+                                    .push((parts.clone(), Value::Seq(sibling_carried)));
+                            }
+                        }
                         Some(Some(prior)) => {
-                            restored_keys.push((parts.clone(), prior.clone()));
+                            let mut restored = prior.clone();
+                            if let Value::Seq(items) = &mut restored {
+                                items.extend(sibling_carried);
+                            }
+                            restored_keys.push((parts.clone(), restored));
                         }
                     }
                 }
@@ -957,10 +1013,6 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // installer occurrence — so the withdrawal must not touch it, and
     // the ownership record is discharged with the restoration below
     // instead of lingering in a retained partial manifest.
-    let skills_leaf: PathKey = vec![
-        skilldirs::SKILLS_KEY.to_string(),
-        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
-    ];
     // Entries the generic `installed`/`prior` tracking added to the
     // leaf: recorded occurrences beyond what the user's pre-install
     // value already held. A user edit preserves the leaf from wholesale
@@ -1069,16 +1121,35 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         None => Vec::new(),
                     }
                 } else {
-                    // A root recorded in both ownership sets is
-                    // withdrawn once: the install registered it only
-                    // once.
+                    // Withdraw one occurrence per recorded registration:
+                    // a root's share is the larger of its two ownership
+                    // counts — a root recorded in both sets was
+                    // registered once per the larger share, not once
+                    // per set — capped by the occurrences the text
+                    // actually holds. Duplicate package-owned
+                    // registrations are all withdrawn, while an
+                    // occurrence the text does not carry withdraws
+                    // nothing.
+                    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+                    for entry in &owned_skill_dirs {
+                        *counts.entry(entry.as_str()).or_insert(0) += 1;
+                    }
+                    let mut tracked: BTreeMap<&str, usize> = BTreeMap::new();
+                    for entry in &tracked_owned_skill_dirs {
+                        *tracked.entry(entry.as_str()).or_insert(0) += 1;
+                    }
+                    for (entry, tracked_count) in tracked {
+                        let owned_count = counts.get(entry).copied().unwrap_or(0);
+                        counts.insert(entry, tracked_count.max(owned_count));
+                    }
                     let mut removals: Vec<String> = Vec::new();
-                    for entry in owned_skill_dirs
-                        .iter()
-                        .chain(tracked_owned_skill_dirs.iter())
-                    {
-                        if present.contains(entry) && !removals.contains(entry) {
-                            removals.push(entry.clone());
+                    for (entry, count) in counts {
+                        let available = present
+                            .iter()
+                            .filter(|held| held.as_str() == entry)
+                            .count();
+                        for _ in 0..count.min(available) {
+                            removals.push(entry.to_string());
                         }
                     }
                     removals

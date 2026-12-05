@@ -374,7 +374,7 @@ fn sibling_owned_extensions(
 /// is no legacy manifest shape to adopt, so a missing key simply means
 /// no ownership. Malformed sibling records fail closed — ownership
 /// cannot be trusted.
-fn sibling_owned_skill_dirs(
+pub(crate) fn sibling_owned_skill_dirs(
     state_anchor: &Path,
     agent_dir: &Path,
     own_manifest_path: &Path,
@@ -2927,8 +2927,9 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // arms recorded their installed values. Where the manifest tracks
     // the skills.customDirectories leaf — merge-mode configs and
     // installer-created or refreshed ones — record the value the active
-    // config actually holds (package entries plus the CLI-owned roots),
-    // so remove's edited-config detection compares against reality: an
+    // config actually holds (package entries, the CLI-owned roots, and
+    // the prior-covered occurrences the post-pass restored), so
+    // remove's edited-config detection compares against reality: an
     // untouched config restores its prior state through the generic key
     // restoration, while a genuine user edit is still preserved and only
     // the CLI-owned roots are withdrawn. A created config whose recorded
@@ -2941,7 +2942,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // remove's edited-config detection would see an unedited leaf and
     // restore it wholesale, discarding the user's registrations.
     if let Some(owned) = &config_skill_dirs_owned
-        && !owned.is_empty()
+        && (!owned.is_empty() || !skill_dir_prior_covered.is_empty())
         && (config_created_by_run
             || config_refreshed_by_run
             || matches!(opts.config_mode, ConfigMode::Merge { .. })
@@ -2976,7 +2977,21 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 _ => Vec::new(),
             }
         };
-        for dir in owned {
+        // The post-pass appends the missing desired roots in request
+        // order, CLI-owned and prior-covered occurrences interleaved,
+        // so the merge-mode baseline follows `skill_dir_additions`
+        // rather than the owned list: a prior-covered root is live in
+        // the active config too, and a baseline recorded without it
+        // (or in a different order) would make remove's edited-config
+        // detection misread the leaf and skip the prior restoration
+        // that returns the user's other entries. Candidate mode keeps
+        // the owned list: its in-place registration never re-appends
+        // a root the user's config already held.
+        for dir in if candidate_in_place {
+            owned
+        } else {
+            &skill_dir_additions
+        } {
             if !entries
                 .iter()
                 .any(|item| matches!(item, Value::Str(text) if text == dir))
