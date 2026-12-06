@@ -6353,21 +6353,20 @@ fn remove_preserves_shared_skills_root_owned_by_sibling_install() {
         .parent()
         .expect("agent state directory has no parent")
         .join("manifests");
-    for install_id in ["shared-root-owner-a"] {
-        let ownership: serde_json::Value = serde_json::from_slice(
-            &fs::read(manifests_dir.join(format!("{install_id}.json")))
-                .expect("sibling ownership manifest is missing"),
-        )
-        .expect("sibling ownership manifest is invalid JSON");
-        assert!(
-            ownership["config_skill_dirs"]
-                .as_array()
-                .is_some_and(|roots| roots
-                    .iter()
-                    .any(|root| root.as_str() == Some(shared_root_path.as_str()))),
-            "install {install_id} did not record ownership of the shared skills root:\n{ownership}"
-        );
-    }
+    let install_id = "shared-root-owner-a";
+    let ownership: serde_json::Value = serde_json::from_slice(
+        &fs::read(manifests_dir.join(format!("{install_id}.json")))
+            .expect("sibling ownership manifest is missing"),
+    )
+    .expect("sibling ownership manifest is invalid JSON");
+    assert!(
+        ownership["config_skill_dirs"]
+            .as_array()
+            .is_some_and(|roots| roots
+                .iter()
+                .any(|root| root.as_str() == Some(shared_root_path.as_str()))),
+        "install {install_id} did not record ownership of the shared skills root:\n{ownership}"
+    );
 
     let after_a = fs::read_to_string(&active_config).expect("install A removed the active config");
     assert!(
