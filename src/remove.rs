@@ -1300,29 +1300,48 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         None => Vec::new(),
                     }
                 } else {
-                    // Withdraw one occurrence per recorded registration:
-                    // a root's share is the larger of its two ownership
-                    // counts — a root recorded in both sets was
-                    // registered once per the larger share, not once
-                    // per set — capped by the occurrences the text
-                    // actually holds. Duplicate package-owned
-                    // registrations are all withdrawn, while an
+                    // Withdraw one occurrence per recorded registration,
+                    // computed per ownership source and capped by what
+                    // the text actually holds: the CLI-owned
+                    // `config_skill_dirs` share is capped only by the
+                    // occurrences beyond a sibling install's own
+                    // occurrence, while the tracked share — the
+                    // occurrences the generic `installed`/`prior`
+                    // tracking added beyond the user's pre-install
+                    // value — is additionally shielded by the
+                    // prior-held occurrences still present: the
+                    // tracking records the package's full declaration,
+                    // so its installed-minus-prior derivation cannot
+                    // tell an installer-appended occurrence from one
+                    // the user's prior config already carried. A root
+                    // recorded in both sets was registered once per the
+                    // larger share, not once per set, so its removable
+                    // share is the larger of the two. Duplicate
+                    // package-owned registrations are all withdrawn
+                    // when no prior occurrence shields them, while an
                     // occurrence the text does not carry withdraws
                     // nothing.
-                    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+                    let mut owned: BTreeMap<&str, usize> = BTreeMap::new();
                     for entry in &owned_skill_dirs {
-                        *counts.entry(entry.as_str()).or_insert(0) += 1;
+                        *owned.entry(entry.as_str()).or_insert(0) += 1;
                     }
                     let mut tracked: BTreeMap<&str, usize> = BTreeMap::new();
                     for entry in &tracked_owned_skill_dirs {
                         *tracked.entry(entry.as_str()).or_insert(0) += 1;
                     }
-                    for (entry, tracked_count) in tracked {
-                        let owned_count = counts.get(entry).copied().unwrap_or(0);
-                        counts.insert(entry, tracked_count.max(owned_count));
+                    let mut prior_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                    if let Some(Some(Value::Seq(items))) = prior_values.get(&skills_leaf) {
+                        for item in items {
+                            if let Value::Str(text) = item {
+                                *prior_counts.entry(text.as_str()).or_insert(0) += 1;
+                            }
+                        }
                     }
+                    let mut roots: BTreeSet<&str> = BTreeSet::new();
+                    roots.extend(owned.keys().copied());
+                    roots.extend(tracked.keys().copied());
                     let mut removals: Vec<String> = Vec::new();
-                    for (entry, count) in counts {
+                    for entry in roots {
                         let available =
                             present.iter().filter(|held| held.as_str() == entry).count();
                         // Occurrences a sibling install still owns are not
@@ -1334,7 +1353,25 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         // owner per root), so it shields at most one
                         // occurrence.
                         let sibling_owned = usize::from(sibling_skill_dirs.contains_key(entry));
-                        for _ in 0..count.min(available.saturating_sub(sibling_owned)) {
+                        let owned_removable = owned
+                            .get(entry)
+                            .copied()
+                            .unwrap_or(0)
+                            .min(available.saturating_sub(sibling_owned));
+                        // Prior-held occurrences still present in the
+                        // reconciled text are the user's own
+                        // registrations: they shield the tracked share.
+                        let user_shield = prior_counts
+                            .get(entry)
+                            .copied()
+                            .unwrap_or(0)
+                            .min(available);
+                        let tracked_removable = tracked.get(entry).copied().unwrap_or(0).min(
+                            available
+                                .saturating_sub(sibling_owned)
+                                .saturating_sub(user_shield),
+                        );
+                        for _ in 0..owned_removable.max(tracked_removable) {
                             removals.push(entry.to_string());
                         }
                     }

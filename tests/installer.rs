@@ -7975,16 +7975,14 @@ fn package_duplicate_declared_root_immediate_remove_preserves_user_root() {
             "--install-id",
             install_id,
             "--config-merge",
-            "--config-precedence",
-            "profile",
         ],
     );
     assert_success(&installed);
     let after_install =
         fs::read_to_string(&active_config).expect("install removed the active config");
     assert!(
-        after_install.contains("local: profile"),
-        "profile precedence did not apply the package config:\n{after_install}"
+        after_install.contains("local: user") && after_install.contains("keep: user"),
+        "default target-profile precedence did not preserve the user config:\n{after_install}"
     );
 
     let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
