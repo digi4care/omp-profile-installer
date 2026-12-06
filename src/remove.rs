@@ -26,6 +26,7 @@ use crate::extensions;
 use crate::fsx;
 use crate::install::{
     CONFIG_NEW_NAME, legacy_backup_owned_extensions, legacy_owned_extensions, resolve_agent_dir,
+    sibling_owned_skill_dirs,
 };
 use crate::profile;
 use crate::registry;
@@ -250,6 +251,18 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // paths and config keys they still own are released from this
     // manifest without being deleted or restored.
     let cross_alias = registry::cross_alias_ownership(state_anchor, &agent_dir, &manifest_path)?;
+
+    // Sibling-owned external skills roots: a merge install carries
+    // them forward into the live `skills.customDirectories` leaf, one
+    // occurrence per root, without recording them in this manifest.
+    // The key restoration below sets them aside so they are neither
+    // mistaken for a user edit nor dropped with this install's own
+    // entries.
+    let sibling_skill_dirs = sibling_owned_skill_dirs(state_anchor, &agent_dir, &manifest_path)?;
+    let skills_leaf: PathKey = vec![
+        skilldirs::SKILLS_KEY.to_string(),
+        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
+    ];
 
     let mut manifest = manifest;
     let owned_files = validated_file_map(&manifest, "files")?;
@@ -546,17 +559,239 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         .get(parts)
                         .and_then(|value| value.clone())
                         .unwrap_or(Value::Null);
+                    // A sibling alias's external skills roots are
+                    // carried forward into the live leaf by the merge
+                    // install, one occurrence per root: they are
+                    // neither user content nor this install's own
+                    // registration. Set them aside before the edited
+                    // check — the recorded baseline never includes
+                    // them — and re-interleave them into the restored
+                    // value at their live positions, so removal returns
+                    // the user's prior entries without unregistering
+                    // the sibling's roots.
+                    let mut sibling_carried: Vec<Value> = Vec::new();
+                    // The live leaf's entries before the set-aside
+                    // below: when the prior value is restored,
+                    // sibling-owned roots re-enter it at the positions —
+                    // and exactly the multiplicity — they still hold
+                    // live, so a user reorder of a sibling-owned root
+                    // relative to the prior entries survives the
+                    // removal. A root the user deleted from the live
+                    // list since install is not resurrected from the
+                    // prior snapshot; the sibling install owns it and
+                    // re-registers it on its own update.
+                    let live_skill_items: Option<&Vec<Value>> =
+                        if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                            match current {
+                                Value::Seq(items) => Some(items),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                    let adjusted = if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                        if let Value::Seq(items) = current {
+                            let mut items = items.clone();
+                            for root in sibling_skill_dirs.keys() {
+                                if let Some(position) = items.iter().position(
+                                    |item| matches!(item, Value::Str(text) if text == root),
+                                ) {
+                                    sibling_carried.push(items.remove(position));
+                                }
+                            }
+                            Some(Value::Seq(items))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let current = adjusted.as_ref().unwrap_or(current);
                     if current != &installed {
-                        preserved_entries.push((parts.clone(), "edited"));
-                        continue;
+                        // The sibling set-aside above removes only the
+                        // sibling's own occurrence of each root; a user's
+                        // duplicate of a sibling-owned root survives the
+                        // same carry and is recorded in the prior value,
+                        // not in this install's baseline. Before reading
+                        // the divergence as a user edit, discount those
+                        // prior-held duplicate occurrences: otherwise a
+                        // single surviving duplicate preserves the whole
+                        // leaf as "edited" and every other prior entry
+                        // the merge graft displaced — never carried into
+                        // the live leaf — is lost with it.
+                        let mut explained = false;
+                        if parts == &skills_leaf
+                            && !sibling_skill_dirs.is_empty()
+                            && let Value::Seq(live_items) = current
+                        {
+                            // The baseline must survive in the live
+                            // leaf as an ordered subsequence: a user
+                            // deletion or reorder of an installer- or
+                            // prior-covered entry is a real edit, not
+                            // sibling carry, and restoring the prior
+                            // sequence would overwrite it. Only live
+                            // entries the prior value explains may
+                            // remain unaccounted for.
+                            let prior_items: &[Value] = match prior_values.get(parts) {
+                                Some(Some(Value::Seq(items))) => items,
+                                _ => &[],
+                            };
+                            let mut leftover: Vec<Value> = Vec::new();
+                            if let Value::Seq(installed_items) = &installed {
+                                explained = true;
+                                let mut remaining = live_items.iter();
+                                'baseline: for item in installed_items {
+                                    for held in remaining.by_ref() {
+                                        if held == item {
+                                            continue 'baseline;
+                                        }
+                                        leftover.push(held.clone());
+                                    }
+                                    // No live occurrence survives. The
+                                    // set-aside above already removed
+                                    // the sibling-owned occurrences,
+                                    // and an installer-only entry
+                                    // (never in the prior value) can
+                                    // vanish through bookkeeping alone
+                                    // — a sibling's withdrawal, a
+                                    // discharged registration — so
+                                    // neither reads as a user edit. An
+                                    // entry the user held before this
+                                    // install is user content: its
+                                    // absence is a deletion, and
+                                    // restoring the prior sequence
+                                    // would resurrect it.
+                                    let sibling_owned = matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text));
+                                    if !sibling_owned && prior_items.contains(item) {
+                                        explained = false;
+                                        break;
+                                    }
+                                }
+                                if explained {
+                                    leftover.extend(remaining.cloned());
+                                }
+                            } else {
+                                leftover = live_items.clone();
+                                explained = true;
+                            }
+                            if explained {
+                                for item in prior_items {
+                                    if matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                        && let Some(position) =
+                                            leftover.iter().position(|held| held == item)
+                                    {
+                                        leftover.remove(position);
+                                    }
+                                }
+                                explained = leftover.is_empty();
+                            }
+                        }
+                        if !explained {
+                            preserved_entries.push((parts.clone(), "edited"));
+                            continue;
+                        }
                     }
                     restored_set.insert(parts.clone());
                     match prior_values.get(parts) {
                         // Key not recorded, or recorded as absent because the
-                        // user did not have it at install time: delete it.
-                        None | Some(None) => deleted_keys.push(parts.clone()),
+                        // user did not have it at install time: delete it —
+                        // unless sibling-carried roots must still land in
+                        // the restored leaf.
+                        None | Some(None) => {
+                            if let Some(live_items) = live_skill_items {
+                                // Sibling-owned roots re-enter at their
+                                // live positions and multiplicity; every
+                                // other entry was this install's own
+                                // registration and is withdrawn.
+                                let restored: Vec<Value> = live_items
+                                    .iter()
+                                    .filter(|item| {
+                                        matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                    })
+                                    .cloned()
+                                    .collect();
+                                if restored.is_empty() {
+                                    deleted_keys.push(parts.clone());
+                                } else {
+                                    restored_keys.push((parts.clone(), Value::Seq(restored)));
+                                }
+                            } else if sibling_carried.is_empty() {
+                                deleted_keys.push(parts.clone());
+                            } else {
+                                restored_keys.push((parts.clone(), Value::Seq(sibling_carried)));
+                            }
+                        }
                         Some(Some(prior)) => {
-                            restored_keys.push((parts.clone(), prior.clone()));
+                            let mut restored = prior.clone();
+                            if let (Some(live_items), Value::Seq(base_items)) =
+                                (live_skill_items, &restored)
+                            {
+                                // Sibling-owned roots re-enter at their
+                                // live positions and multiplicity — a
+                                // user reorder of a sibling-owned root
+                                // relative to the prior entries survives
+                                // — never at the prior snapshot's
+                                // positions, which would resurrect roots
+                                // the user has since deleted. Prior
+                                // entries keep their prior-relative
+                                // order; this install's own registrations
+                                // (live but never prior-held) drop out.
+                                let mut merged: Vec<Value> = Vec::new();
+                                let mut search_from = 0;
+                                for base_item in base_items {
+                                    if matches!(base_item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                    {
+                                        continue;
+                                    }
+                                    let position = live_items[search_from..]
+                                        .iter()
+                                        .position(|held| held == base_item)
+                                        .map(|offset| offset + search_from);
+                                    match position {
+                                        Some(position) => {
+                                            merged.extend(
+                                                live_items[search_from..position]
+                                                    .iter()
+                                                    .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                                    .cloned(),
+                                            );
+                                            merged.push(base_item.clone());
+                                            search_from = position + 1;
+                                        }
+                                        // A prior entry no longer live
+                                        // (the install displaced it):
+                                        // keep it at its prior-relative
+                                        // position.
+                                        None => merged.push(base_item.clone()),
+                                    }
+                                }
+                                merged.extend(
+                                    live_items[search_from..]
+                                        .iter()
+                                        .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                        .cloned(),
+                                );
+                                restored = Value::Seq(merged);
+                            } else if let Value::Seq(items) = &mut restored {
+                                items.extend(sibling_carried);
+                            } else if let Some(live_items) = live_skill_items {
+                                // The recorded prior is a concrete scalar
+                                // (an explicit `null` root): restoring it
+                                // verbatim would drop the sibling-owned
+                                // roots still live in the leaf, so those
+                                // roots become the restored sequence. With
+                                // no sibling roots live the scalar prior
+                                // restores unchanged.
+                                let carried: Vec<Value> = live_items
+                                    .iter()
+                                    .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                    .cloned()
+                                    .collect();
+                                if !carried.is_empty() {
+                                    restored = Value::Seq(carried);
+                                }
+                            }
+                            restored_keys.push((parts.clone(), restored));
                         }
                     }
                 }
@@ -577,7 +812,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // A plan failure (a model path that cannot be matched in the document)
     // aborts here, before anything is mutated; a dry-run only loses the
     // delete prediction and still reports the would-restore keys.
-    let planned_config_text =
+    let mut planned_config_text =
         if (!restored_keys.is_empty() || !deleted_keys.is_empty()) && original_config.is_some() {
             let bytes = original_config.as_deref().expect("presence checked above");
             match plan_config_restore(
@@ -639,6 +874,58 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             }
             _ => replace_preserved = true,
         }
+    }
+
+    // Compose the generic key restoration with the replace-mode
+    // backup: once the backup restore is armed, the text removal
+    // leaves in place is the backup, not the live replacement bytes,
+    // so the restored/deleted keys are re-planned against the backup
+    // itself and ride the same restoration channel — a generic plan
+    // computed against the replacement would otherwise win over the
+    // backup at write time, silently dropping every backup-only user
+    // key while the `config_replace` bookkeeping is cleared as if the
+    // backup had been restored.
+    if let Some(Some(backup)) = &replace_restore
+        && (!restored_keys.is_empty() || !deleted_keys.is_empty())
+    {
+        let what = format!("config '{}'", config_path.display());
+        let backup_doc = yamlwork::parse_config(backup, &what)?;
+        let backup_model = yamlwork::model_of(&backup_doc, &what)?;
+        // The edit sets were derived against the live replacement
+        // config; the backup is the user's own pre-replacement config
+        // and stays authoritative for its own structure. A key the
+        // backup does not carry is already gone from the text removal
+        // leaves, and a restored key whose branch the backup never
+        // had has nothing to restore into.
+        deleted_keys.retain(|parts| value::resolve_path(&backup_model, parts).is_some());
+        restored_keys.retain(|(parts, _)| {
+            let (_, prefix) = parts
+                .split_last()
+                .expect("config key paths are never empty");
+            value::resolve_path(&backup_model, prefix).is_some()
+        });
+        if !restored_keys.is_empty() || !deleted_keys.is_empty() {
+            match plan_config_restore(
+                backup,
+                &backup_model,
+                &restored_keys,
+                &deleted_keys,
+                &config_path,
+            ) {
+                Ok(text) => replace_restore = Some(Some(text.into_bytes())),
+                // A dry-run degrades to reporting the would-restore
+                // keys only; a real removal fails before any mutation.
+                Err(_) if opts.dry_run => {}
+                Err(exc) => return Err(exc),
+            }
+        }
+        // The generic plan computed against the replacement bytes is
+        // moot now: the (possibly re-planned) backup is the text the
+        // removal leaves in place, and the extension/skills
+        // withdrawals below compose with it through their
+        // `editing_backup` paths.
+        planned_config_text = None;
+        planned_config_delete = false;
     }
 
     // ---- plan installer-owned extension withdrawal ----
@@ -847,7 +1134,6 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
     };
     let mut removed_extensions: Vec<String> = Vec::new();
-    let mut planned_config_text = planned_config_text;
     let backup_scrub_pending = match &backup_extensions {
         Some(recorded) => !recorded.is_empty(),
         // The legacy fallback derives the backup share from the
@@ -957,10 +1243,6 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // installer occurrence — so the withdrawal must not touch it, and
     // the ownership record is discharged with the restoration below
     // instead of lingering in a retained partial manifest.
-    let skills_leaf: PathKey = vec![
-        skilldirs::SKILLS_KEY.to_string(),
-        skilldirs::CUSTOM_DIRECTORIES_KEY.to_string(),
-    ];
     // Entries the generic `installed`/`prior` tracking added to the
     // leaf: recorded occurrences beyond what the user's pre-install
     // value already held. A user edit preserves the leaf from wholesale
@@ -1069,16 +1351,76 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         None => Vec::new(),
                     }
                 } else {
-                    // A root recorded in both ownership sets is
-                    // withdrawn once: the install registered it only
-                    // once.
+                    // Withdraw one occurrence per recorded registration,
+                    // computed per ownership source and capped by what
+                    // the text actually holds: the CLI-owned
+                    // `config_skill_dirs` share is capped only by the
+                    // occurrences beyond a sibling install's own
+                    // occurrence, while the tracked share — the
+                    // occurrences the generic `installed`/`prior`
+                    // tracking added beyond the user's pre-install
+                    // value — is additionally shielded by the
+                    // prior-held occurrences still present: the
+                    // tracking records the package's full declaration,
+                    // so its installed-minus-prior derivation cannot
+                    // tell an installer-appended occurrence from one
+                    // the user's prior config already carried. A root
+                    // recorded in both sets was registered once per the
+                    // larger share, not once per set, so its removable
+                    // share is the larger of the two. Duplicate
+                    // package-owned registrations are all withdrawn
+                    // when no prior occurrence shields them, while an
+                    // occurrence the text does not carry withdraws
+                    // nothing.
+                    let mut owned: BTreeMap<&str, usize> = BTreeMap::new();
+                    for entry in &owned_skill_dirs {
+                        *owned.entry(entry.as_str()).or_insert(0) += 1;
+                    }
+                    let mut tracked: BTreeMap<&str, usize> = BTreeMap::new();
+                    for entry in &tracked_owned_skill_dirs {
+                        *tracked.entry(entry.as_str()).or_insert(0) += 1;
+                    }
+                    let mut prior_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                    if let Some(Some(Value::Seq(items))) = prior_values.get(&skills_leaf) {
+                        for item in items {
+                            if let Value::Str(text) = item {
+                                *prior_counts.entry(text.as_str()).or_insert(0) += 1;
+                            }
+                        }
+                    }
+                    let mut roots: BTreeSet<&str> = BTreeSet::new();
+                    roots.extend(owned.keys().copied());
+                    roots.extend(tracked.keys().copied());
                     let mut removals: Vec<String> = Vec::new();
-                    for entry in owned_skill_dirs
-                        .iter()
-                        .chain(tracked_owned_skill_dirs.iter())
-                    {
-                        if present.contains(entry) && !removals.contains(entry) {
-                            removals.push(entry.clone());
+                    for entry in roots {
+                        let available =
+                            present.iter().filter(|held| held.as_str() == entry).count();
+                        // Occurrences a sibling install still owns are not
+                        // this removal's to withdraw: the merge carry or the
+                        // key restoration above re-appended them for the
+                        // sibling, so the removable share of a root is what
+                        // the text holds beyond the sibling's own
+                        // occurrence. A sibling's record is per-root (one
+                        // owner per root), so it shields at most one
+                        // occurrence.
+                        let sibling_owned = usize::from(sibling_skill_dirs.contains_key(entry));
+                        let owned_removable = owned
+                            .get(entry)
+                            .copied()
+                            .unwrap_or(0)
+                            .min(available.saturating_sub(sibling_owned));
+                        // Prior-held occurrences still present in the
+                        // reconciled text are the user's own
+                        // registrations: they shield the tracked share.
+                        let user_shield =
+                            prior_counts.get(entry).copied().unwrap_or(0).min(available);
+                        let tracked_removable = tracked.get(entry).copied().unwrap_or(0).min(
+                            available
+                                .saturating_sub(sibling_owned)
+                                .saturating_sub(user_shield),
+                        );
+                        for _ in 0..owned_removable.max(tracked_removable) {
+                            removals.push(entry.to_string());
                         }
                     }
                     removals
