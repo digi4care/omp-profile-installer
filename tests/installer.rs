@@ -5000,10 +5000,10 @@ fn sibling_alias_merge_preserves_duplicate_user_skills_root_occurrence() {
         &fs::read(&alias_a_manifest).expect("alias A ownership manifest is missing"),
     )
     .expect("alias A ownership manifest is not valid JSON");
-    let prior_roots = alias_a_ownership["config"]["prior"]
-        ["[\"skills\", \"customDirectories\"]"]["value"]
-        .as_array()
-        .expect("alias A did not record its prior customDirectories value");
+    let prior_roots =
+        alias_a_ownership["config"]["prior"]["[\"skills\", \"customDirectories\"]"]["value"]
+            .as_array()
+            .expect("alias A did not record its prior customDirectories value");
     assert_eq!(
         prior_roots
             .iter()
@@ -5120,8 +5120,7 @@ fn remove_preserves_sibling_skills_root_when_prior_custom_directories_was_null()
         ],
     );
     assert_success(&installed_b);
-    let after_b =
-        fs::read_to_string(&active_config).expect("sibling B removed the active config");
+    let after_b = fs::read_to_string(&active_config).expect("sibling B removed the active config");
     assert_eq!(
         after_b.matches(package_root_path.as_str()).count(),
         1,
@@ -5459,9 +5458,7 @@ fn target_profile_update_removes_only_roots_owned_after_user_root() {
     let install_id = "target-preserved-root-update";
     fs::write(
         &active_config,
-        format!(
-            "local: target-user\nskills:\n  customDirectories:\n    - {user_root_path}\n"
-        ),
+        format!("local: target-user\nskills:\n  customDirectories:\n    - {user_root_path}\n"),
     )
     .expect("failed to seed target config with the user's root");
 
@@ -7869,11 +7866,7 @@ fn package_duplicate_declared_root_update_and_remove_preserves_user_root() {
         &[],
     );
     let install_id = "duplicate-package-root-update";
-    let merge_args = [
-        "--install-id",
-        install_id,
-        "--config-merge",
-    ];
+    let merge_args = ["--install-id", install_id, "--config-merge"];
 
     let installed = install_from_source(&temp, &agent_dir, &source, &merge_args);
     assert_success(&installed);
@@ -7906,12 +7899,7 @@ fn package_duplicate_declared_root_update_and_remove_preserves_user_root() {
     .expect("failed to remove the package root declaration");
     let updated = run_cli_without_agent_dir(
         &temp,
-        &[
-            "update",
-            "--install-id",
-            install_id,
-            "--config-merge",
-        ],
+        &["update", "--install-id", install_id, "--config-merge"],
     );
     assert_success(&updated);
     let after_update =
@@ -7928,8 +7916,7 @@ fn package_duplicate_declared_root_update_and_remove_preserves_user_root() {
 
     let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
     assert_success(&removed);
-    let after_remove =
-        fs::read_to_string(&active_config).expect("remove deleted the user config");
+    let after_remove = fs::read_to_string(&active_config).expect("remove deleted the user config");
     assert_eq!(
         after_remove.matches(package_root_path.as_str()).count(),
         1,
@@ -7971,11 +7958,7 @@ fn package_duplicate_declared_root_immediate_remove_preserves_user_root() {
         &temp,
         &agent_dir,
         &source,
-        &[
-            "--install-id",
-            install_id,
-            "--config-merge",
-        ],
+        &["--install-id", install_id, "--config-merge"],
     );
     assert_success(&installed);
     let after_install =
@@ -7987,8 +7970,7 @@ fn package_duplicate_declared_root_immediate_remove_preserves_user_root() {
 
     let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
     assert_success(&removed);
-    let after_remove =
-        fs::read_to_string(&active_config).expect("remove deleted the user config");
+    let after_remove = fs::read_to_string(&active_config).expect("remove deleted the user config");
     assert_eq!(
         after_remove.matches(package_root_path.as_str()).count(),
         1,
@@ -13414,7 +13396,9 @@ fn linked_profile_config_adoption_after_plain_install_preserves_target_skills_ro
     let after_plain_install =
         fs::read_to_string(&config).expect("plain-config install removed active config");
     assert_eq!(
-        after_plain_install.matches(package_root_path.as_str()).count(),
+        after_plain_install
+            .matches(package_root_path.as_str())
+            .count(),
         1,
         "plain-config install lost or duplicated the preexisting package root:\n{after_plain_install}"
     );
@@ -13424,8 +13408,7 @@ fn linked_profile_config_adoption_after_plain_install_preserves_target_skills_ro
     .expect("ownership manifest is invalid JSON");
     for section in ["prior", "installed"] {
         assert_eq!(
-            initial_ownership["config"][section]
-                ["[\"skills\", \"customDirectories\"]"]["value"],
+            initial_ownership["config"][section]["[\"skills\", \"customDirectories\"]"]["value"],
             serde_json::json!([package_root_path.clone()]),
             "plain-config manifest did not record the same package root as {section}:\n{initial_ownership}"
         );
@@ -13435,14 +13418,16 @@ fn linked_profile_config_adoption_after_plain_install_preserves_target_skills_ro
     symlink(&linked_target, &config).expect("failed to link main config to selected profile");
     fs::write(
         &linked_target,
-        format!(
-            "local: target-user-edit\nskills:\n  customDirectories:\n    - {user_root_path}\n"
-        ),
+        format!("local: target-user-edit\nskills:\n  customDirectories:\n    - {user_root_path}\n"),
     )
     .expect("failed to seed the edited linked profile config");
 
-    let adopted =
-        install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id, "--config-merge"]);
+    let adopted = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-merge"],
+    );
     assert_success(&adopted);
     let after_adoption =
         fs::read_to_string(&linked_target).expect("install lost linked profile config");
@@ -13524,11 +13509,7 @@ fn linked_adoption_preserves_matching_target_root_across_update_and_remove() {
         &temp,
         &agent_dir,
         &source,
-        &[
-            "--install-id",
-            install_id,
-            "--config-merge",
-        ],
+        &["--install-id", install_id, "--config-merge"],
     );
     assert_success(&installed);
     let initial_ownership: serde_json::Value = serde_json::from_slice(
@@ -13537,8 +13518,7 @@ fn linked_adoption_preserves_matching_target_root_across_update_and_remove() {
     .expect("ownership manifest is invalid JSON");
     for section in ["prior", "installed"] {
         assert_eq!(
-            initial_ownership["config"][section]
-                ["[\"skills\", \"customDirectories\"]"]["value"],
+            initial_ownership["config"][section]["[\"skills\", \"customDirectories\"]"]["value"],
             serde_json::json!([package_root_path.clone()]),
             "plain-config manifest did not record the package root as {section}:\n{initial_ownership}"
         );
@@ -13558,11 +13538,7 @@ fn linked_adoption_preserves_matching_target_root_across_update_and_remove() {
         &temp,
         &agent_dir,
         &source,
-        &[
-            "--install-id",
-            install_id,
-            "--config-merge",
-        ],
+        &["--install-id", install_id, "--config-merge"],
     );
     assert_success(&adopted);
     let after_adoption =
@@ -13593,12 +13569,7 @@ fn linked_adoption_preserves_matching_target_root_across_update_and_remove() {
     .expect("failed to remove the package root declaration");
     let updated = run_cli_without_agent_dir(
         &temp,
-        &[
-            "update",
-            "--install-id",
-            install_id,
-            "--config-merge",
-        ],
+        &["update", "--install-id", install_id, "--config-merge"],
     );
     assert_success(&updated);
     let after_update =

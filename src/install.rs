@@ -2366,10 +2366,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             .find(|(counted, _)| *counted == stale)
                             .map(|(_, count)| *count)
                             .unwrap_or(0);
-                        let live_count = reconciled
-                            .iter()
-                            .filter(|item| *item == stale)
-                            .count();
+                        let live_count = reconciled.iter().filter(|item| *item == stale).count();
                         if live_count > protected
                             && let Some(position) =
                                 reconciled.iter().rposition(|live| live == stale)

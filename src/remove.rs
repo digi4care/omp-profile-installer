@@ -1361,11 +1361,8 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         // Prior-held occurrences still present in the
                         // reconciled text are the user's own
                         // registrations: they shield the tracked share.
-                        let user_shield = prior_counts
-                            .get(entry)
-                            .copied()
-                            .unwrap_or(0)
-                            .min(available);
+                        let user_shield =
+                            prior_counts.get(entry).copied().unwrap_or(0).min(available);
                         let tracked_removable = tracked.get(entry).copied().unwrap_or(0).min(
                             available
                                 .saturating_sub(sibling_owned)
