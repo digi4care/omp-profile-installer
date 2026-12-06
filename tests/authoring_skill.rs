@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -23,15 +24,26 @@ impl TestDir {
     }
 
     fn with_payload(payload: BTreeMap<PathBuf, Vec<u8>>) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is before UNIX epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "omp-profile-authoring-skill-{}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(path.join("home")).expect("failed to create isolated HOME");
+        static NEXT_TEST_DIR_ID: AtomicUsize = AtomicUsize::new(0);
+
+        let path = loop {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock is before UNIX epoch")
+                .as_nanos();
+            let sequence = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "omp-profile-authoring-skill-{}-{unique}-{sequence}",
+                std::process::id()
+            ));
+
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("failed to create isolated test directory: {error}"),
+            }
+        };
+        fs::create_dir(path.join("home")).expect("failed to create isolated HOME");
         create_remote_fixture(&path, &payload);
         Self(path)
     }
