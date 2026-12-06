@@ -374,7 +374,7 @@ fn sibling_owned_extensions(
 /// is no legacy manifest shape to adopt, so a missing key simply means
 /// no ownership. Malformed sibling records fail closed — ownership
 /// cannot be trusted.
-fn sibling_owned_skill_dirs(
+pub(crate) fn sibling_owned_skill_dirs(
     state_anchor: &Path,
     agent_dir: &Path,
     own_manifest_path: &Path,
@@ -1765,11 +1765,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // config exactly like its CLI-requested roots: the merge graft
     // would let the package's entry mask the sibling's registration —
     // one occurrence implicitly serving both owners — so either
-    // remove could withdraw the root out from under the other.
-    if let Some((dir, owner)) = declared_skill_dirs
-        .iter()
-        .find_map(|dir| sibling_skill_dirs.get(dir).map(|owner| (dir, owner)))
-    {
+    // remove could withdraw the root out from under the other. The
+    // package spells its roots raw, so an equivalent spelling of a
+    // sibling-owned root must not bypass the check.
+    if let Some((dir, owner)) = declared_skill_dirs.iter().find_map(|dir| {
+        skilldirs::equivalent_owner(&sibling_skill_dirs, dir).map(|owner| (dir, owner))
+    }) {
         return Err(CliError::Usage(format!(
             "refusing to install: extra skills dir '{dir}' declared by the \
              profile config is already managed by install ID '{owner}' for {}; \
@@ -2230,9 +2231,18 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // Target-profile-owned paths stay preserved like an
                     // edit even
                     // though no `installed` value was ever recorded for
-                    // them; a path the package newly claims keeps the
-                    // normal first-install graft semantics.
+                    // them.
                     None if existing_profile_preserved.contains(parts) => Value::Null,
+                    // A merge update newly claiming the skills leaf
+                    // must not graft over roots the user registered
+                    // before this install ever owned the leaf: with a
+                    // recorded manifest this is an update, so treat the
+                    // absent baseline as empty and let the
+                    // entry-by-entry reconciliation below keep the live
+                    // roots and append only the package's declarations.
+                    // A fresh install (no manifest) keeps first-install
+                    // graft semantics.
+                    None if *parts == skills_leaf && existing_manifest.is_some() => Value::Null,
                     None => continue, // newly owned path: first-install graft semantics
                 };
                 let Some(live) = value::resolve_path(&user_model, parts) else {
@@ -2268,6 +2278,120 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if Some(live) == value::resolve_path(&package_model, parts) {
                     continue; // already matches the new source: graft is a no-op
                 }
+                // A divergent skills root list is reconciled entry by
+                // entry like the extensions list instead of being
+                // preserved wholesale: the live entries are user
+                // content and stay in order, but the package's newly
+                // declared roots must still land, so they are appended
+                // when the live list does not already carry them.
+                // Preserving the live list verbatim would silently drop
+                // every package root this install never registered.
+                if *parts == skills_leaf
+                    && let (Value::Seq(live_items), Some(Value::Seq(package_items))) =
+                        (live, value::resolve_path(&package_model, parts))
+                {
+                    // Entry-by-entry package ownership reconciliation:
+                    // the live entries are user content and stay in
+                    // order, while stale package roots the previous
+                    // install still owns are withdrawn before the newly
+                    // declared roots land. Only occurrences beyond the
+                    // user's recorded prior are installer-owned, so a
+                    // user duplicate of a stale package root survives;
+                    // CLI- and sibling-owned roots are outside the
+                    // package share and stay too.
+                    // `Value` implements `PartialEq` but not `Ord`, so
+                    // the occurrence counts live in a small list keyed
+                    // by `Value` equality instead of a `BTreeMap`.
+                    let mut prior_package_occurrences: Vec<(&Value, usize)> = Vec::new();
+                    if let Some(Value::Seq(prior_items)) =
+                        prior_values.get(parts).and_then(|prior| prior.as_ref())
+                    {
+                        for item in prior_items {
+                            match prior_package_occurrences
+                                .iter_mut()
+                                .find(|(counted, _)| *counted == item)
+                            {
+                                Some((_, count)) => *count += 1,
+                                None => prior_package_occurrences.push((item, 1)),
+                            }
+                        }
+                    }
+                    // Live occurrences the recorded prior explains are
+                    // the user's own share of the leaf: a stale package
+                    // root may only be withdrawn from occurrences beyond
+                    // them. A profile-preserved leaf records the
+                    // package's full declaration as `installed`, so its
+                    // occurrence count can exceed what the installer
+                    // ever appended — without this cap a stale root
+                    // matching a user-held occurrence would withdraw the
+                    // user's own registration.
+                    let mut user_live_occurrences: Vec<(&Value, usize)> = Vec::new();
+                    {
+                        let mut prior_remaining = prior_package_occurrences.clone();
+                        for live_item in live_items {
+                            if let Some((_, count)) = prior_remaining
+                                .iter_mut()
+                                .find(|(counted, _)| *counted == live_item)
+                                && *count > 0
+                            {
+                                *count -= 1;
+                                match user_live_occurrences
+                                    .iter_mut()
+                                    .find(|(counted, _)| *counted == live_item)
+                                {
+                                    Some((_, count)) => *count += 1,
+                                    None => user_live_occurrences.push((live_item, 1)),
+                                }
+                            }
+                        }
+                    }
+                    let mut stale_owned: Vec<&Value> = Vec::new();
+                    for old_item in match &old {
+                        Value::Seq(items) => items.iter().collect(),
+                        _ => Vec::new(),
+                    } {
+                        if let Some((_, count)) = prior_package_occurrences
+                            .iter_mut()
+                            .find(|(counted, _)| *counted == old_item)
+                            && *count > 0
+                        {
+                            *count -= 1;
+                        } else {
+                            stale_owned.push(old_item);
+                        }
+                    }
+                    let mut reconciled = live_items.clone();
+                    for stale in stale_owned {
+                        if package_items.contains(stale) {
+                            continue;
+                        }
+                        // Withdraw one occurrence only while an
+                        // installer-owned live occurrence remains: the
+                        // occurrences the recorded prior covers are the
+                        // user's own and are never this install's to
+                        // remove. Appended occurrences land after the
+                        // user's, so the last one withdraws first.
+                        let protected = user_live_occurrences
+                            .iter()
+                            .find(|(counted, _)| *counted == stale)
+                            .map(|(_, count)| *count)
+                            .unwrap_or(0);
+                        let live_count = reconciled.iter().filter(|item| *item == stale).count();
+                        if live_count > protected
+                            && let Some(position) =
+                                reconciled.iter().rposition(|live| live == stale)
+                        {
+                            reconciled.remove(position);
+                        }
+                    }
+                    for entry in package_items {
+                        if !reconciled.contains(entry) {
+                            reconciled.push(entry.clone());
+                        }
+                    }
+                    preserved_values.push((parts.clone(), Value::Seq(reconciled)));
+                    continue;
+                }
                 preserved_values.push((parts.clone(), live.clone()));
             }
             if matches!(precedence, MergePrecedence::TargetProfile)
@@ -2296,7 +2420,27 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         continue;
                     };
                     if Some(live) != value::resolve_path(&package_model, parts) {
-                        preserved_values.push((parts.clone(), live.clone()));
+                        // A divergent skills root list keeps the
+                        // profile's entries in order but still adopts
+                        // the package's newly declared roots, appended
+                        // after them — the same entry-by-entry
+                        // reconciliation an update applies — so the
+                        // precedence preserve does not silently drop
+                        // every package root.
+                        if *parts == skills_leaf
+                            && let (Value::Seq(live_items), Some(Value::Seq(package_items))) =
+                                (live, value::resolve_path(&package_model, parts))
+                        {
+                            let mut reconciled = live_items.clone();
+                            for entry in package_items {
+                                if !reconciled.contains(entry) {
+                                    reconciled.push(entry.clone());
+                                }
+                            }
+                            preserved_values.push((parts.clone(), Value::Seq(reconciled)));
+                        } else {
+                            preserved_values.push((parts.clone(), live.clone()));
+                        }
                         profile_preserved_leafs.insert(parts.clone());
                     }
                 }
@@ -2428,13 +2572,55 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // an existing active config is the approved extension-style
     // exception: the published `config.yml.new` stays the verbatim
     // profile bytes.
+    // A replace update re-derives the roots the first replacement
+    // carried across the swap as the user's own pre-existing
+    // registrations (requested roots the pre-install config already
+    // held): they are recorded nowhere — they are not this install's
+    // ownership — so without this the verbatim swap would silently
+    // unregister them. The occurrences the live config still holds
+    // that the recorded replaced backup also holds are exactly those
+    // carried registrations: a root the user deleted since is not
+    // resurrected (it is no longer live), and a package root the
+    // backup coincidentally shares is already in the verbatim package
+    // bytes, so the append filter below skips it.
+    let mut replace_carried_skill_dirs: Vec<String> = Vec::new();
+    if matches!(opts.config_mode, ConfigMode::Replace)
+        && planned_replace.is_some()
+        && let Some(backup_text) = existing_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.get("config_replace"))
+            .and_then(|section| section.get("backup_text"))
+            .and_then(Json::as_str)
+    {
+        let backup_doc = yamlwork::parse_config(backup_text.as_bytes(), &what)?;
+        let backup_model = yamlwork::model_of(&backup_doc, &what)?;
+        let backup_entries = skilldirs::custom_dir_entries(&backup_model, &what)?;
+        let mut backup_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &backup_entries {
+            *backup_counts.entry(entry.as_str()).or_insert(0) += 1;
+        }
+        for entry in skilldirs::custom_dir_entries(&user_model, &what)? {
+            if let Some(count) = backup_counts.get_mut(entry.as_str())
+                && *count > 0
+            {
+                *count -= 1;
+                if !replace_carried_skill_dirs.contains(&entry) {
+                    replace_carried_skill_dirs.push(entry);
+                }
+            }
+        }
+    }
     let mut config_skill_dirs_owned: Option<Vec<String>> = None;
     let mut skill_dir_additions: Vec<String> = Vec::new();
     // Appended roots the pre-run config already held: the wholesale
-    // graft dropped those occurrences and the post-pass below only
-    // restores them, so the generic `installed`/`prior` tracking
-    // covers them (removal's tracked share subtracts the recorded
-    // prior value) and they must not also become CLI-owned.
+    // graft or replacement dropped those occurrences and the post-pass
+    // below only restores them, so they are the user's own
+    // registrations, not roots this install registered, and must not
+    // become CLI-owned — removal would otherwise withdraw the user's
+    // pre-existing registration. In merge mode the generic
+    // `installed`/`prior` tracking covers them (removal's tracked share
+    // subtracts the recorded prior value); in replace mode nothing
+    // tracks them, which is exactly right for a user-owned occurrence.
     let mut skill_dir_prior_covered: Vec<String> = Vec::new();
     // The extra occurrences of a prior-covered root the merge top-up
     // below re-appends are the user's own registrations, not CLI-owned
@@ -2446,6 +2632,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut skill_dir_user_covered: Vec<String> = Vec::new();
     if !desired_skill_dirs.is_empty()
         || !previous_owned_skill_dirs.is_empty()
+        || !replace_carried_skill_dirs.is_empty()
         || (!sibling_skill_dirs.is_empty() && matches!(opts.config_mode, ConfigMode::Merge { .. }))
     {
         // Fail closed on a hand-written skills shape the installer
@@ -2498,9 +2685,30 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .chain(
+                    replace_carried_skill_dirs
+                        .iter()
+                        .filter(|dir| !desired_skill_dirs.contains(*dir)),
+                )
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
+            // An appended root the pre-run config already held is the
+            // user's own pre-existing registration carried across the
+            // swap, not a root this install registered: keep it out of
+            // `config_skill_dirs` exactly like the merge-mode
+            // prior-covered occurrences below, so a later remove —
+            // after config edits ruled out the byte-identical backup
+            // restore — never withdraws it. A root this install
+            // already owned stays owned through the `owned` baseline
+            // below, so the skip changes nothing for it.
+            let mut prior_held = existing_skill_dirs.clone();
+            for dir in &skill_dir_additions {
+                if let Some(position) = prior_held.iter().position(|held| held == dir) {
+                    prior_held.remove(position);
+                    skill_dir_prior_covered.push(dir.clone());
+                }
+            }
             if !skill_dir_additions.is_empty() {
                 let edited = skilldirs::edit_config_custom_dirs(
                     &doc,
@@ -2519,7 +2727,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
             // An appended root the pre-run config already held was
@@ -2585,7 +2793,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&user_model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
             if !skill_dir_additions.is_empty() {
@@ -2834,6 +3042,39 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 if profile_preserved_leafs.contains(parts)
                     || existing_profile_preserved.contains(parts)
                 {
+                    // Exception: a profile-preserved skills leaf is
+                    // still tracked through `installed`, while `prior`
+                    // records only the user's own pre-merge share — the
+                    // user's entries are not this install's to withdraw
+                    // or restore. The update reconciliation unions the
+                    // package's roots into the preserved value, and
+                    // remove withdraws exactly that tracked share entry
+                    // by entry, so the package's roots do not survive
+                    // the removal beside the user's.
+                    if *parts == skills_leaf && !installed_values.contains_key(parts) {
+                        if profile_preserved_leafs.contains(parts) {
+                            // The leaf is preserved fresh this run — a
+                            // first target-profile install or a link
+                            // adoption — so the pre-merge live value is
+                            // the user's own share: record it as prior
+                            // for the update reconciliation's
+                            // occurrence accounting. On adoption this
+                            // replaces the unrelated plain-config prior
+                            // an earlier install recorded, which would
+                            // otherwise let remove restore plain-config
+                            // roots into the profile config. A leaf
+                            // carried from an earlier manifest keeps
+                            // its recorded prior untouched.
+                            prior_values.insert(
+                                parts.clone(),
+                                value::resolve_path(&user_model, parts).cloned(),
+                            );
+                        }
+                        installed_values.insert(
+                            parts.clone(),
+                            value::resolve_path(&package_model, parts).cloned(),
+                        );
+                    }
                     continue;
                 }
                 let installed = value::resolve_path(&package_model, parts).cloned();
@@ -2927,8 +3168,9 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // arms recorded their installed values. Where the manifest tracks
     // the skills.customDirectories leaf — merge-mode configs and
     // installer-created or refreshed ones — record the value the active
-    // config actually holds (package entries plus the CLI-owned roots),
-    // so remove's edited-config detection compares against reality: an
+    // config actually holds (package entries, the CLI-owned roots, and
+    // the prior-covered occurrences the post-pass restored), so
+    // remove's edited-config detection compares against reality: an
     // untouched config restores its prior state through the generic key
     // restoration, while a genuine user edit is still preserved and only
     // the CLI-owned roots are withdrawn. A created config whose recorded
@@ -2941,7 +3183,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // remove's edited-config detection would see an unedited leaf and
     // restore it wholesale, discarding the user's registrations.
     if let Some(owned) = &config_skill_dirs_owned
-        && !owned.is_empty()
+        && (!owned.is_empty() || !skill_dir_prior_covered.is_empty())
         && (config_created_by_run
             || config_refreshed_by_run
             || matches!(opts.config_mode, ConfigMode::Merge { .. })
@@ -2950,6 +3192,14 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
         && (config_created_by_run
             || config_refreshed_by_run
             || installed_values.contains_key(&skills_leaf))
+        // A profile-preserved skills leaf keeps the bare package value
+        // as its tracked baseline: augmenting it with the run's
+        // appended roots would let a live leaf holding only user
+        // entries read as fully installed, and remove would restore
+        // the (unrecorded) prior wholesale, deleting the user's
+        // registrations.
+        && !profile_preserved_leafs.contains(&skills_leaf)
+        && !existing_profile_preserved.contains(&skills_leaf)
     {
         let candidate_in_place = matches!(opts.config_mode, ConfigMode::Candidate)
             && !config_created_by_run
@@ -2976,7 +3226,21 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                 _ => Vec::new(),
             }
         };
-        for dir in owned {
+        // The post-pass appends the missing desired roots in request
+        // order, CLI-owned and prior-covered occurrences interleaved,
+        // so the merge-mode baseline follows `skill_dir_additions`
+        // rather than the owned list: a prior-covered root is live in
+        // the active config too, and a baseline recorded without it
+        // (or in a different order) would make remove's edited-config
+        // detection misread the leaf and skip the prior restoration
+        // that returns the user's other entries. Candidate mode keeps
+        // the owned list: its in-place registration never re-appends
+        // a root the user's config already held.
+        for dir in if candidate_in_place {
+            owned
+        } else {
+            &skill_dir_additions
+        } {
             if !entries
                 .iter()
                 .any(|item| matches!(item, Value::Str(text) if text == dir))
@@ -3169,22 +3433,42 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     if let ConfigMode::Replace = opts.config_mode
         && let Some(hash) = &replace_replaced_hash
     {
-        manifest["config_replace"] = json!({
-            "replaced_sha256": hash,
-            "backup_text": replace_backup_text,
-            "backup_extensions": Json::Array(
-                replace_backup_extensions
-                    .iter()
-                    .map(|entry| Json::String(entry.clone()))
-                    .collect(),
-            ),
-            "backup_skill_dirs": Json::Array(
-                replace_backup_skill_dirs
-                    .iter()
-                    .map(|entry| Json::String(entry.clone()))
-                    .collect(),
-            ),
-        });
+        if let Some(existing_replace) = existing_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.get("config_replace"))
+        {
+            // A replace update supersedes the recorded replacement but
+            // never the recovery copy: remove restores the backup only
+            // while the live config still matches `replaced_sha256`, so
+            // the hash tracks the newest replacement while the backup
+            // stays the config as it was before this install first
+            // replaced it. Rewriting the backup to the pre-update bytes
+            // would make remove resurrect this install's own earlier
+            // replacement — including registrations the install itself
+            // added — instead of the user's pre-install config.
+            let mut section = existing_replace.clone();
+            if let Some(object) = section.as_object_mut() {
+                object.insert("replaced_sha256".to_string(), Json::String(hash.clone()));
+            }
+            manifest["config_replace"] = section;
+        } else {
+            manifest["config_replace"] = json!({
+                "replaced_sha256": hash,
+                "backup_text": replace_backup_text,
+                "backup_extensions": Json::Array(
+                    replace_backup_extensions
+                        .iter()
+                        .map(|entry| Json::String(entry.clone()))
+                        .collect(),
+                ),
+                "backup_skill_dirs": Json::Array(
+                    replace_backup_skill_dirs
+                        .iter()
+                        .map(|entry| Json::String(entry.clone()))
+                        .collect(),
+                ),
+            });
+        }
     } else if let Some(existing_replace) = existing_manifest
         .as_ref()
         .and_then(|manifest| manifest.get("config_replace"))
