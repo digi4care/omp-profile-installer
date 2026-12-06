@@ -565,32 +565,32 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     // neither user content nor this install's own
                     // registration. Set them aside before the edited
                     // check — the recorded baseline never includes
-                    // them — and re-append them to the restored value,
-                    // so removal returns the user's prior entries
-                    // without unregistering the sibling's roots.
+                    // them — and re-interleave them into the restored
+                    // value at their live positions, so removal returns
+                    // the user's prior entries without unregistering
+                    // the sibling's roots.
                     let mut sibling_carried: Vec<Value> = Vec::new();
-                    // Occurrence counts of sibling-owned roots in the
-                    // live leaf, taken before the set-aside below: when
-                    // the prior value is restored, sibling-owned roots
-                    // re-enter it at exactly the multiplicity still
-                    // live — never more. A root the user deleted from
-                    // the live list since install is not resurrected
-                    // from the prior snapshot; the sibling install owns
-                    // it and re-registers it on its own update.
-                    let mut live_sibling_counts: Vec<(String, usize)> = Vec::new();
+                    // The live leaf's entries before the set-aside
+                    // below: when the prior value is restored,
+                    // sibling-owned roots re-enter it at the positions —
+                    // and exactly the multiplicity — they still hold
+                    // live, so a user reorder of a sibling-owned root
+                    // relative to the prior entries survives the
+                    // removal. A root the user deleted from the live
+                    // list since install is not resurrected from the
+                    // prior snapshot; the sibling install owns it and
+                    // re-registers it on its own update.
+                    let live_skill_items: Option<&Vec<Value>> =
+                        if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
+                            match current {
+                                Value::Seq(items) => Some(items),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
                     let adjusted = if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
                         if let Value::Seq(items) = current {
-                            for root in sibling_skill_dirs.keys() {
-                                live_sibling_counts.push((
-                                    root.clone(),
-                                    items
-                                        .iter()
-                                        .filter(
-                                            |item| matches!(item, Value::Str(text) if text == root),
-                                        )
-                                        .count(),
-                                ));
-                            }
                             let mut items = items.clone();
                             for root in sibling_skill_dirs.keys() {
                                 if let Some(position) = items.iter().position(
@@ -624,17 +624,57 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                             && !sibling_skill_dirs.is_empty()
                             && let Value::Seq(live_items) = current
                         {
-                            let mut leftover = live_items.clone();
+                            // The baseline must survive in the live
+                            // leaf as an ordered subsequence: a user
+                            // deletion or reorder of an installer- or
+                            // prior-covered entry is a real edit, not
+                            // sibling carry, and restoring the prior
+                            // sequence would overwrite it. Only live
+                            // entries the prior value explains may
+                            // remain unaccounted for.
+                            let prior_items: &[Value] = match prior_values.get(parts) {
+                                Some(Some(Value::Seq(items))) => items,
+                                _ => &[],
+                            };
+                            let mut leftover: Vec<Value> = Vec::new();
                             if let Value::Seq(installed_items) = &installed {
-                                for item in installed_items {
-                                    if let Some(position) =
-                                        leftover.iter().position(|held| held == item)
-                                    {
-                                        leftover.remove(position);
+                                explained = true;
+                                let mut remaining = live_items.iter();
+                                'baseline: for item in installed_items {
+                                    for held in remaining.by_ref() {
+                                        if held == item {
+                                            continue 'baseline;
+                                        }
+                                        leftover.push(held.clone());
+                                    }
+                                    // No live occurrence survives. The
+                                    // set-aside above already removed
+                                    // the sibling-owned occurrences,
+                                    // and an installer-only entry
+                                    // (never in the prior value) can
+                                    // vanish through bookkeeping alone
+                                    // — a sibling's withdrawal, a
+                                    // discharged registration — so
+                                    // neither reads as a user edit. An
+                                    // entry the user held before this
+                                    // install is user content: its
+                                    // absence is a deletion, and
+                                    // restoring the prior sequence
+                                    // would resurrect it.
+                                    let sibling_owned = matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text));
+                                    if !sibling_owned && prior_items.contains(item) {
+                                        explained = false;
+                                        break;
                                     }
                                 }
+                                if explained {
+                                    leftover.extend(remaining.cloned());
+                                }
+                            } else {
+                                leftover = live_items.clone();
+                                explained = true;
                             }
-                            if let Some(Some(Value::Seq(prior_items))) = prior_values.get(parts) {
+                            if explained {
                                 for item in prior_items {
                                     if matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
                                         && let Some(position) =
@@ -643,8 +683,8 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                                         leftover.remove(position);
                                     }
                                 }
+                                explained = leftover.is_empty();
                             }
-                            explained = leftover.is_empty();
                         }
                         if !explained {
                             preserved_entries.push((parts.clone(), "edited"));
@@ -658,12 +698,17 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         // unless sibling-carried roots must still land in
                         // the restored leaf.
                         None | Some(None) => {
-                            if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
-                                let restored: Vec<Value> = live_sibling_counts
+                            if let Some(live_items) = live_skill_items {
+                                // Sibling-owned roots re-enter at their
+                                // live positions and multiplicity; every
+                                // other entry was this install's own
+                                // registration and is withdrawn.
+                                let restored: Vec<Value> = live_items
                                     .iter()
-                                    .flat_map(|(root, count)| {
-                                        std::iter::repeat(Value::Str(root.clone())).take(*count)
+                                    .filter(|item| {
+                                        matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
                                     })
+                                    .cloned()
                                     .collect();
                                 if restored.is_empty() {
                                     deleted_keys.push(parts.clone());
@@ -678,23 +723,55 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                         }
                         Some(Some(prior)) => {
                             let mut restored = prior.clone();
-                            if parts == &skills_leaf && !sibling_skill_dirs.is_empty() {
-                                if let Value::Seq(items) = &mut restored {
-                                    // Sibling-owned roots are re-added
-                                    // at their live multiplicity; the
-                                    // prior snapshot's occurrences would
-                                    // resurrect roots the user has
-                                    // since deleted.
-                                    items.retain(|item| {
-                                        !matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
-                                    });
-                                    for (root, count) in &live_sibling_counts {
-                                        items.extend(
-                                            std::iter::repeat(Value::Str(root.clone()))
-                                                .take(*count),
-                                        );
+                            if let (Some(live_items), Value::Seq(base_items)) =
+                                (live_skill_items, &restored)
+                            {
+                                // Sibling-owned roots re-enter at their
+                                // live positions and multiplicity — a
+                                // user reorder of a sibling-owned root
+                                // relative to the prior entries survives
+                                // — never at the prior snapshot's
+                                // positions, which would resurrect roots
+                                // the user has since deleted. Prior
+                                // entries keep their prior-relative
+                                // order; this install's own registrations
+                                // (live but never prior-held) drop out.
+                                let mut merged: Vec<Value> = Vec::new();
+                                let mut search_from = 0;
+                                for base_item in base_items {
+                                    if matches!(base_item, Value::Str(text) if sibling_skill_dirs.contains_key(text))
+                                    {
+                                        continue;
+                                    }
+                                    let position = live_items[search_from..]
+                                        .iter()
+                                        .position(|held| held == base_item)
+                                        .map(|offset| offset + search_from);
+                                    match position {
+                                        Some(position) => {
+                                            merged.extend(
+                                                live_items[search_from..position]
+                                                    .iter()
+                                                    .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                                    .cloned(),
+                                            );
+                                            merged.push(base_item.clone());
+                                            search_from = position + 1;
+                                        }
+                                        // A prior entry no longer live
+                                        // (the install displaced it):
+                                        // keep it at its prior-relative
+                                        // position.
+                                        None => merged.push(base_item.clone()),
                                     }
                                 }
+                                merged.extend(
+                                    live_items[search_from..]
+                                        .iter()
+                                        .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                        .cloned(),
+                                );
+                                restored = Value::Seq(merged);
                             } else if let Value::Seq(items) = &mut restored {
                                 items.extend(sibling_carried);
                             }
@@ -1232,7 +1309,16 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                     for (entry, count) in counts {
                         let available =
                             present.iter().filter(|held| held.as_str() == entry).count();
-                        for _ in 0..count.min(available) {
+                        // Occurrences a sibling install still owns are not
+                        // this removal's to withdraw: the merge carry or the
+                        // key restoration above re-appended them for the
+                        // sibling, so the removable share of a root is what
+                        // the text holds beyond the sibling's own
+                        // occurrence. A sibling's record is per-root (one
+                        // owner per root), so it shields at most one
+                        // occurrence.
+                        let sibling_owned = usize::from(sibling_skill_dirs.contains_key(entry));
+                        for _ in 0..count.min(available.saturating_sub(sibling_owned)) {
                             removals.push(entry.to_string());
                         }
                     }

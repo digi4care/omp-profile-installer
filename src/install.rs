@@ -2449,13 +2449,55 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // an existing active config is the approved extension-style
     // exception: the published `config.yml.new` stays the verbatim
     // profile bytes.
+    // A replace update re-derives the roots the first replacement
+    // carried across the swap as the user's own pre-existing
+    // registrations (requested roots the pre-install config already
+    // held): they are recorded nowhere — they are not this install's
+    // ownership — so without this the verbatim swap would silently
+    // unregister them. The occurrences the live config still holds
+    // that the recorded replaced backup also holds are exactly those
+    // carried registrations: a root the user deleted since is not
+    // resurrected (it is no longer live), and a package root the
+    // backup coincidentally shares is already in the verbatim package
+    // bytes, so the append filter below skips it.
+    let mut replace_carried_skill_dirs: Vec<String> = Vec::new();
+    if matches!(opts.config_mode, ConfigMode::Replace)
+        && planned_replace.is_some()
+        && let Some(backup_text) = existing_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.get("config_replace"))
+            .and_then(|section| section.get("backup_text"))
+            .and_then(Json::as_str)
+    {
+        let backup_doc = yamlwork::parse_config(backup_text.as_bytes(), &what)?;
+        let backup_model = yamlwork::model_of(&backup_doc, &what)?;
+        let backup_entries = skilldirs::custom_dir_entries(&backup_model, &what)?;
+        let mut backup_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &backup_entries {
+            *backup_counts.entry(entry.as_str()).or_insert(0) += 1;
+        }
+        for entry in skilldirs::custom_dir_entries(&user_model, &what)? {
+            if let Some(count) = backup_counts.get_mut(entry.as_str())
+                && *count > 0
+            {
+                *count -= 1;
+                if !replace_carried_skill_dirs.contains(&entry) {
+                    replace_carried_skill_dirs.push(entry);
+                }
+            }
+        }
+    }
     let mut config_skill_dirs_owned: Option<Vec<String>> = None;
     let mut skill_dir_additions: Vec<String> = Vec::new();
     // Appended roots the pre-run config already held: the wholesale
-    // graft dropped those occurrences and the post-pass below only
-    // restores them, so the generic `installed`/`prior` tracking
-    // covers them (removal's tracked share subtracts the recorded
-    // prior value) and they must not also become CLI-owned.
+    // graft or replacement dropped those occurrences and the post-pass
+    // below only restores them, so they are the user's own
+    // registrations, not roots this install registered, and must not
+    // become CLI-owned — removal would otherwise withdraw the user's
+    // pre-existing registration. In merge mode the generic
+    // `installed`/`prior` tracking covers them (removal's tracked share
+    // subtracts the recorded prior value); in replace mode nothing
+    // tracks them, which is exactly right for a user-owned occurrence.
     let mut skill_dir_prior_covered: Vec<String> = Vec::new();
     // The extra occurrences of a prior-covered root the merge top-up
     // below re-appends are the user's own registrations, not CLI-owned
@@ -2467,6 +2509,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     let mut skill_dir_user_covered: Vec<String> = Vec::new();
     if !desired_skill_dirs.is_empty()
         || !previous_owned_skill_dirs.is_empty()
+        || !replace_carried_skill_dirs.is_empty()
         || (!sibling_skill_dirs.is_empty() && matches!(opts.config_mode, ConfigMode::Merge { .. }))
     {
         // Fail closed on a hand-written skills shape the installer
@@ -2519,9 +2562,30 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .chain(
+                    replace_carried_skill_dirs
+                        .iter()
+                        .filter(|dir| !desired_skill_dirs.contains(*dir)),
+                )
+                .filter(|dir| !entries.contains(*dir))
                 .cloned()
                 .collect();
+            // An appended root the pre-run config already held is the
+            // user's own pre-existing registration carried across the
+            // swap, not a root this install registered: keep it out of
+            // `config_skill_dirs` exactly like the merge-mode
+            // prior-covered occurrences below, so a later remove —
+            // after config edits ruled out the byte-identical backup
+            // restore — never withdraws it. A root this install
+            // already owned stays owned through the `owned` baseline
+            // below, so the skip changes nothing for it.
+            let mut prior_held = existing_skill_dirs.clone();
+            for dir in &skill_dir_additions {
+                if let Some(position) = prior_held.iter().position(|held| held == dir) {
+                    prior_held.remove(position);
+                    skill_dir_prior_covered.push(dir.clone());
+                }
+            }
             if !skill_dir_additions.is_empty() {
                 let edited = skilldirs::edit_config_custom_dirs(
                     &doc,
