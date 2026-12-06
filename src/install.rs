@@ -2306,6 +2306,35 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                             }
                         }
                     }
+                    // Live occurrences the recorded prior explains are
+                    // the user's own share of the leaf: a stale package
+                    // root may only be withdrawn from occurrences beyond
+                    // them. A profile-preserved leaf records the
+                    // package's full declaration as `installed`, so its
+                    // occurrence count can exceed what the installer
+                    // ever appended — without this cap a stale root
+                    // matching a user-held occurrence would withdraw the
+                    // user's own registration.
+                    let mut user_live_occurrences: Vec<(&Value, usize)> = Vec::new();
+                    {
+                        let mut prior_remaining = prior_package_occurrences.clone();
+                        for live_item in live_items {
+                            if let Some((_, count)) = prior_remaining
+                                .iter_mut()
+                                .find(|(counted, _)| *counted == live_item)
+                                && *count > 0
+                            {
+                                *count -= 1;
+                                match user_live_occurrences
+                                    .iter_mut()
+                                    .find(|(counted, _)| *counted == live_item)
+                                {
+                                    Some((_, count)) => *count += 1,
+                                    None => user_live_occurrences.push((live_item, 1)),
+                                }
+                            }
+                        }
+                    }
                     let mut stale_owned: Vec<&Value> = Vec::new();
                     for old_item in match &old {
                         Value::Seq(items) => items.iter().collect(),
@@ -2326,7 +2355,25 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         if package_items.contains(stale) {
                             continue;
                         }
-                        if let Some(position) = reconciled.iter().position(|live| live == stale) {
+                        // Withdraw one occurrence only while an
+                        // installer-owned live occurrence remains: the
+                        // occurrences the recorded prior covers are the
+                        // user's own and are never this install's to
+                        // remove. Appended occurrences land after the
+                        // user's, so the last one withdraws first.
+                        let protected = user_live_occurrences
+                            .iter()
+                            .find(|(counted, _)| *counted == stale)
+                            .map(|(_, count)| *count)
+                            .unwrap_or(0);
+                        let live_count = reconciled
+                            .iter()
+                            .filter(|item| *item == stale)
+                            .count();
+                        if live_count > protected
+                            && let Some(position) =
+                                reconciled.iter().rposition(|live| live == stale)
+                        {
                             reconciled.remove(position);
                         }
                     }
@@ -2989,23 +3036,33 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     || existing_profile_preserved.contains(parts)
                 {
                     // Exception: a profile-preserved skills leaf is
-                    // still tracked through `installed` (never through
-                    // `prior` — the user's entries are not this
-                    // install's to restore). The update reconciliation
-                    // unions the package's roots into the preserved
-                    // value, and remove withdraws exactly that tracked
-                    // share entry by entry, so the package's roots do
-                    // not survive the removal beside the user's.
+                    // still tracked through `installed`, while `prior`
+                    // records only the user's own pre-merge share — the
+                    // user's entries are not this install's to withdraw
+                    // or restore. The update reconciliation unions the
+                    // package's roots into the preserved value, and
+                    // remove withdraws exactly that tracked share entry
+                    // by entry, so the package's roots do not survive
+                    // the removal beside the user's.
                     if *parts == skills_leaf && !installed_values.contains_key(parts) {
-                        // A profile-preserved leaf is adopted from the
-                        // target profile, so the recorded plain-config
-                        // prior does not describe it: retaining that
-                        // stale prior would let remove restore package
-                        // roots recorded by the earlier plain install
-                        // into the profile config. The tracked
-                        // installed share above is the whole ownership
-                        // record; withdrawal happens entry by entry.
-                        prior_values.remove(parts);
+                        if profile_preserved_leafs.contains(parts) {
+                            // The leaf is preserved fresh this run — a
+                            // first target-profile install or a link
+                            // adoption — so the pre-merge live value is
+                            // the user's own share: record it as prior
+                            // for the update reconciliation's
+                            // occurrence accounting. On adoption this
+                            // replaces the unrelated plain-config prior
+                            // an earlier install recorded, which would
+                            // otherwise let remove restore plain-config
+                            // roots into the profile config. A leaf
+                            // carried from an earlier manifest keeps
+                            // its recorded prior untouched.
+                            prior_values.insert(
+                                parts.clone(),
+                                value::resolve_path(&user_model, parts).cloned(),
+                            );
+                        }
                         installed_values.insert(
                             parts.clone(),
                             value::resolve_path(&package_model, parts).cloned(),
