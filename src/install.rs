@@ -421,6 +421,28 @@ pub(crate) fn sibling_owned_skill_dirs(
     Ok(owned)
 }
 
+/// The install alias of the sibling that owns an extra skills root
+/// equivalent to `dir`, if any. Ownership records hold the spelling the
+/// sibling actually appended, so a package declaring the same directory
+/// under another spelling (`/opt/../opt/skills` vs `/opt/skills`) must
+/// still collide: when the exact text misses, compare the normalized
+/// forms, exactly like the config-edit suppression does.
+fn sibling_skill_dir_owner<'a>(
+    sibling_skill_dirs: &'a BTreeMap<String, String>,
+    dir: &str,
+) -> Option<&'a str> {
+    if let Some(owner) = sibling_skill_dirs.get(dir) {
+        return Some(owner);
+    }
+    let requested = skilldirs::normalized_entry(dir)?;
+    sibling_skill_dirs
+        .iter()
+        .find(|(owned, _)| {
+            skilldirs::normalized_entry(owned).as_deref() == Some(requested.as_str())
+        })
+        .map(|(_, owner)| owner.as_str())
+}
+
 /// Replace mode swaps the whole active config for the verbatim profile
 /// bytes, so every config key a sibling alias owns — disjoint from this
 /// profile's config or not — is overwritten or removed. The same holds
@@ -1768,7 +1790,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // remove could withdraw the root out from under the other.
     if let Some((dir, owner)) = declared_skill_dirs
         .iter()
-        .find_map(|dir| sibling_skill_dirs.get(dir).map(|owner| (dir, owner)))
+        .find_map(|dir| sibling_skill_dir_owner(&sibling_skill_dirs, dir).map(|owner| (dir, owner)))
     {
         return Err(CliError::Usage(format!(
             "refusing to install: extra skills dir '{dir}' declared by the \
@@ -2233,6 +2255,20 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // them; a path the package newly claims keeps the
                     // normal first-install graft semantics.
                     None if existing_profile_preserved.contains(parts) => Value::Null,
+                    // A newly claimed skills leaf gets no recorded
+                    // baseline, but on a merge update the live entries
+                    // the user already held must survive the graft
+                    // exactly like an edit does: treat the leaf as
+                    // divergent-from-absent so the entry-by-entry
+                    // reconciliation below appends the package's roots
+                    // to them instead of letting the wholesale graft
+                    // overwrite them. A first install (no manifest
+                    // yet) keeps first-install graft semantics for the
+                    // leaf: package precedence applies to it, and the
+                    // post-pass re-appends sibling-owned roots after
+                    // the package's own rather than seeding the
+                    // reconciliation from the live list.
+                    None if *parts == skills_leaf && existing_manifest.is_some() => Value::Null,
                     None => continue, // newly owned path: first-install graft semantics
                 };
                 let Some(live) = value::resolve_path(&user_model, parts) else {
@@ -2567,7 +2603,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         .iter()
                         .filter(|dir| !desired_skill_dirs.contains(*dir)),
                 )
-                .filter(|dir| !entries.contains(*dir))
+                .filter(|dir| !skilldirs::holds_equivalent(&entries, dir))
                 .cloned()
                 .collect();
             // An appended root the pre-run config already held is the
@@ -2604,7 +2640,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::holds_equivalent(&entries, dir))
                 .cloned()
                 .collect();
             // An appended root the pre-run config already held was
@@ -2670,7 +2706,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&user_model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::holds_equivalent(&entries, dir))
                 .cloned()
                 .collect();
             if !skill_dir_additions.is_empty() {

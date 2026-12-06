@@ -203,12 +203,31 @@ fn entry_string(node: &YamlNode, registry: &AnchorRegistry) -> Option<String> {
 /// entry would resolve against whatever directory the process runs
 /// from, and comparing on that guess could suppress a registration the
 /// user never made.
-fn normalized_entry(text: &str) -> Option<String> {
+pub(crate) fn normalized_entry(text: &str) -> Option<String> {
     let expanded = fsx::expanduser(Path::new(text));
     if !expanded.is_absolute() {
         return None;
     }
     fsx::resolve_loose(&expanded).to_str().map(str::to_string)
+}
+
+/// True when `entries` already holds an entry equivalent to `dir`: the
+/// same text, or another spelling that normalizes to the same resolved
+/// directory. This is the exact test the config edit applies when it
+/// decides to suppress an addition, so callers planning ownership and
+/// manifest bookkeeping filter their additions with it: a suppressed
+/// addition must never become a recorded root the live config does not
+/// hold under that spelling.
+pub(crate) fn holds_equivalent(entries: &[String], dir: &str) -> bool {
+    if entries.iter().any(|text| text == dir) {
+        return true;
+    }
+    let Some(requested) = normalized_entry(dir) else {
+        return false;
+    };
+    entries
+        .iter()
+        .any(|text| normalized_entry(text).as_deref() == Some(requested.as_str()))
 }
 
 /// Apply a `skills.customDirectories` edit to a parsed config
@@ -368,10 +387,10 @@ pub fn edit_config_custom_dirs(
     // under an equivalent spelling of the same directory — is already
     // registered: appending it would duplicate the root, and rewriting
     // the existing entry to the requested spelling would touch bytes
-    // the installer does not own. The caller still records the
-    // requested root as owned; at removal its requested spelling
-    // matches no live entry, so the ownership is discharged without
-    // touching the user's differently-spelled entry.
+    // the installer does not own. Callers filter their ownership and
+    // manifest bookkeeping with the same equivalence test
+    // ([`holds_equivalent`]), so a suppressed addition never becomes a
+    // recorded root the live config does not hold under that spelling.
     let registry = AnchorRegistry::from_document(doc);
     let existing: Vec<(String, Option<String>)> = sequence
         .values()

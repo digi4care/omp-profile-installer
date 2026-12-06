@@ -789,48 +789,6 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             .collect();
     }
 
-    // Plan the exact text the targeted restoration would produce, so the
-    // whole-file decision below applies the same semantics as the live
-    // edit: comments, document markers, and user-added keys or empty
-    // mappings all survive in the planned text and keep the file alive.
-    // A plan failure (a model path that cannot be matched in the document)
-    // aborts here, before anything is mutated; a dry-run only loses the
-    // delete prediction and still reports the would-restore keys.
-    let planned_config_text =
-        if (!restored_keys.is_empty() || !deleted_keys.is_empty()) && original_config.is_some() {
-            let bytes = original_config.as_deref().expect("presence checked above");
-            match plan_config_restore(
-                bytes,
-                &current_config_model,
-                &restored_keys,
-                &deleted_keys,
-                &config_path,
-            ) {
-                Ok(text) => Some(text),
-                Err(_) if opts.dry_run => None,
-                Err(exc) => return Err(exc),
-            }
-        } else {
-            None
-        };
-
-    // Installer-created config whose restoration empties it completely —
-    // the planned text is a bare empty mapping with no comments, document
-    // markers, or user-added keys/empty mappings left — is deleted
-    // outright (mirroring install's rollback, which removes a config it
-    // created from an absent file). Anything else keeps the file, with
-    // only the profile keys removed.
-    let mut planned_config_delete = config_created
-        && config_usable
-        && !config_deleted
-        && original_config.is_some()
-        && preserved_entries.is_empty()
-        && restored_keys.is_empty()
-        && !deleted_keys.is_empty()
-        && planned_config_text
-            .as_deref()
-            .is_some_and(|text| text.trim() == "{}");
-
     // ---- plan replace-mode config restoration ----
     // A profile installed with --config-replace carries its previous
     // config verbatim in the manifest as a backup. Removal restores it
@@ -859,6 +817,88 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             _ => replace_preserved = true,
         }
     }
+
+    // An armed replace-backup restore outranks the generic key
+    // restoration: the backup — not the live replacement — is the text
+    // the removal must leave in place, because it carries every user
+    // key from before the swap while the live replacement holds only
+    // the package's verbatim bytes. Compose the key restoration into
+    // the backup, so the single backup write below commits both at
+    // once; a separate planned text would win the apply order and
+    // discard everything only the backup carries. A backup the
+    // restoration cannot match key-for-key keeps the recorded backup
+    // instead: the removal still restores the user's pre-swap config,
+    // and the uncomposable keys are simply left as the backup holds
+    // them.
+    let composed_backup = match &replace_restore {
+        Some(Some(backup)) if !restored_keys.is_empty() || !deleted_keys.is_empty() => {
+            let what = format!("config '{}'", config_path.display());
+            Some(
+                yamlwork::parse_config(backup, &what)
+                    .and_then(|doc| yamlwork::model_of(&doc, &what))
+                    .and_then(|model| {
+                        plan_config_restore(
+                            backup,
+                            &model,
+                            &restored_keys,
+                            &deleted_keys,
+                            &config_path,
+                        )
+                    }),
+            )
+        }
+        _ => None,
+    };
+    if let Some(Ok(text)) = composed_backup {
+        replace_restore = Some(Some(text.into_bytes()));
+    }
+
+    // Plan the exact text the targeted restoration would produce, so the
+    // whole-file decision below applies the same semantics as the live
+    // edit: comments, document markers, and user-added keys or empty
+    // mappings all survive in the planned text and keep the file alive.
+    // A plan failure (a model path that cannot be matched in the document)
+    // aborts here, before anything is mutated; a dry-run only loses the
+    // delete prediction and still reports the would-restore keys. An
+    // armed replace-backup restore already carries the key restoration
+    // composed into the backup above, so it gets no separate planned
+    // text.
+    let planned_config_text = if replace_restore.is_none()
+        && (!restored_keys.is_empty() || !deleted_keys.is_empty())
+        && original_config.is_some()
+    {
+        let bytes = original_config.as_deref().expect("presence checked above");
+        match plan_config_restore(
+            bytes,
+            &current_config_model,
+            &restored_keys,
+            &deleted_keys,
+            &config_path,
+        ) {
+            Ok(text) => Some(text),
+            Err(_) if opts.dry_run => None,
+            Err(exc) => return Err(exc),
+        }
+    } else {
+        None
+    };
+
+    // Installer-created config whose restoration empties it completely —
+    // the planned text is a bare empty mapping with no comments, document
+    // markers, or user-added keys/empty mappings left — is deleted
+    // outright (mirroring install's rollback, which removes a config it
+    // created from an absent file). Anything else keeps the file, with
+    // only the profile keys removed.
+    let mut planned_config_delete = config_created
+        && config_usable
+        && !config_deleted
+        && original_config.is_some()
+        && preserved_entries.is_empty()
+        && restored_keys.is_empty()
+        && !deleted_keys.is_empty()
+        && planned_config_text
+            .as_deref()
+            .is_some_and(|text| text.trim() == "{}");
 
     // ---- plan installer-owned extension withdrawal ----
     // Installs register the profile package's resolved extension
