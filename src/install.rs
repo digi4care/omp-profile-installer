@@ -1765,11 +1765,12 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
     // config exactly like its CLI-requested roots: the merge graft
     // would let the package's entry mask the sibling's registration —
     // one occurrence implicitly serving both owners — so either
-    // remove could withdraw the root out from under the other.
-    if let Some((dir, owner)) = declared_skill_dirs
-        .iter()
-        .find_map(|dir| sibling_skill_dirs.get(dir).map(|owner| (dir, owner)))
-    {
+    // remove could withdraw the root out from under the other. The
+    // package spells its roots raw, so an equivalent spelling of a
+    // sibling-owned root must not bypass the check.
+    if let Some((dir, owner)) = declared_skill_dirs.iter().find_map(|dir| {
+        skilldirs::equivalent_owner(&sibling_skill_dirs, dir).map(|owner| (dir, owner))
+    }) {
         return Err(CliError::Usage(format!(
             "refusing to install: extra skills dir '{dir}' declared by the \
              profile config is already managed by install ID '{owner}' for {}; \
@@ -2230,9 +2231,18 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // Target-profile-owned paths stay preserved like an
                     // edit even
                     // though no `installed` value was ever recorded for
-                    // them; a path the package newly claims keeps the
-                    // normal first-install graft semantics.
+                    // them.
                     None if existing_profile_preserved.contains(parts) => Value::Null,
+                    // A merge update newly claiming the skills leaf
+                    // must not graft over roots the user registered
+                    // before this install ever owned the leaf: with a
+                    // recorded manifest this is an update, so treat the
+                    // absent baseline as empty and let the
+                    // entry-by-entry reconciliation below keep the live
+                    // roots and append only the package's declarations.
+                    // A fresh install (no manifest) keeps first-install
+                    // graft semantics.
+                    None if *parts == skills_leaf && existing_manifest.is_some() => Value::Null,
                     None => continue, // newly owned path: first-install graft semantics
                 };
                 let Some(live) = value::resolve_path(&user_model, parts) else {
@@ -2680,7 +2690,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         .iter()
                         .filter(|dir| !desired_skill_dirs.contains(*dir)),
                 )
-                .filter(|dir| !entries.contains(*dir))
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
             // An appended root the pre-run config already held is the
@@ -2717,7 +2727,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
             // An appended root the pre-run config already held was
@@ -2783,7 +2793,7 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
             let entries = skilldirs::custom_dir_entries(&user_model, &what)?;
             skill_dir_additions = desired_skill_dirs
                 .iter()
-                .filter(|dir| !entries.contains(dir))
+                .filter(|dir| !skilldirs::entry_held(&entries, dir))
                 .cloned()
                 .collect();
             if !skill_dir_additions.is_empty() {

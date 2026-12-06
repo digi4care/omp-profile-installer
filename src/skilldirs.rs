@@ -8,7 +8,7 @@
 //! manifest's `config_skill_dirs`); package-declared and user entries
 //! are preserved by every config mode.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use yaml_edit::{
@@ -211,6 +211,35 @@ fn normalized_entry(text: &str) -> Option<String> {
     fsx::resolve_loose(&expanded).to_str().map(str::to_string)
 }
 
+/// `true` when `entries` already holds `dir` — under the same text or
+/// under an equivalent spelling of the same directory. Mirrors the
+/// addition suppression in `edit_config_custom_dirs`, so a caller that
+/// pre-filters its additions with this test never records ownership of
+/// an entry the edit leaves unappended.
+pub fn entry_held(entries: &[String], dir: &str) -> bool {
+    let requested = normalized_entry(dir);
+    entries.iter().any(|text| {
+        text == dir
+            || (requested.is_some() && requested.as_ref() == normalized_entry(text).as_ref())
+    })
+}
+
+/// The owner registered for `dir` in `owned`, matched by exact text or
+/// by an equivalent spelling of the same directory: ownership is
+/// recorded under the normalized spelling, but a package config may
+/// spell the same directory differently, and an equivalent spelling
+/// must not bypass the ownership check.
+pub fn equivalent_owner<'a>(owned: &'a BTreeMap<String, String>, dir: &str) -> Option<&'a String> {
+    if let Some(owner) = owned.get(dir) {
+        return Some(owner);
+    }
+    let requested = normalized_entry(dir)?;
+    owned
+        .iter()
+        .find(|(held, _)| normalized_entry(held).as_deref() == Some(requested.as_str()))
+        .map(|(_, owner)| owner)
+}
+
 /// Apply a `skills.customDirectories` edit to a parsed config
 /// document, touching only that key: withdraw one occurrence of each
 /// entry listed in `removals` (the first still present) and append the
@@ -368,10 +397,10 @@ pub fn edit_config_custom_dirs(
     // under an equivalent spelling of the same directory — is already
     // registered: appending it would duplicate the root, and rewriting
     // the existing entry to the requested spelling would touch bytes
-    // the installer does not own. The caller still records the
-    // requested root as owned; at removal its requested spelling
-    // matches no live entry, so the ownership is discharged without
-    // touching the user's differently-spelled entry.
+    // the installer does not own. Callers pre-filter their additions
+    // with `entry_held` and never record ownership of an entry this
+    // edit leaves unappended, so no suppressed addition is left
+    // claiming a live registration it does not have.
     let registry = AnchorRegistry::from_document(doc);
     let existing: Vec<(String, Option<String>)> = sequence
         .values()

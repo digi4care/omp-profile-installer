@@ -812,7 +812,7 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
     // A plan failure (a model path that cannot be matched in the document)
     // aborts here, before anything is mutated; a dry-run only loses the
     // delete prediction and still reports the would-restore keys.
-    let planned_config_text =
+    let mut planned_config_text =
         if (!restored_keys.is_empty() || !deleted_keys.is_empty()) && original_config.is_some() {
             let bytes = original_config.as_deref().expect("presence checked above");
             match plan_config_restore(
@@ -874,6 +874,58 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
             }
             _ => replace_preserved = true,
         }
+    }
+
+    // Compose the generic key restoration with the replace-mode
+    // backup: once the backup restore is armed, the text removal
+    // leaves in place is the backup, not the live replacement bytes,
+    // so the restored/deleted keys are re-planned against the backup
+    // itself and ride the same restoration channel — a generic plan
+    // computed against the replacement would otherwise win over the
+    // backup at write time, silently dropping every backup-only user
+    // key while the `config_replace` bookkeeping is cleared as if the
+    // backup had been restored.
+    if let Some(Some(backup)) = &replace_restore
+        && (!restored_keys.is_empty() || !deleted_keys.is_empty())
+    {
+        let what = format!("config '{}'", config_path.display());
+        let backup_doc = yamlwork::parse_config(backup, &what)?;
+        let backup_model = yamlwork::model_of(&backup_doc, &what)?;
+        // The edit sets were derived against the live replacement
+        // config; the backup is the user's own pre-replacement config
+        // and stays authoritative for its own structure. A key the
+        // backup does not carry is already gone from the text removal
+        // leaves, and a restored key whose branch the backup never
+        // had has nothing to restore into.
+        deleted_keys.retain(|parts| value::resolve_path(&backup_model, parts).is_some());
+        restored_keys.retain(|(parts, _)| {
+            let (_, prefix) = parts
+                .split_last()
+                .expect("config key paths are never empty");
+            value::resolve_path(&backup_model, prefix).is_some()
+        });
+        if !restored_keys.is_empty() || !deleted_keys.is_empty() {
+            match plan_config_restore(
+                backup,
+                &backup_model,
+                &restored_keys,
+                &deleted_keys,
+                &config_path,
+            ) {
+                Ok(text) => replace_restore = Some(Some(text.into_bytes())),
+                // A dry-run degrades to reporting the would-restore
+                // keys only; a real removal fails before any mutation.
+                Err(_) if opts.dry_run => {}
+                Err(exc) => return Err(exc),
+            }
+        }
+        // The generic plan computed against the replacement bytes is
+        // moot now: the (possibly re-planned) backup is the text the
+        // removal leaves in place, and the extension/skills
+        // withdrawals below compose with it through their
+        // `editing_backup` paths.
+        planned_config_text = None;
+        planned_config_delete = false;
     }
 
     // ---- plan installer-owned extension withdrawal ----
@@ -1082,7 +1134,6 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
         }
     };
     let mut removed_extensions: Vec<String> = Vec::new();
-    let mut planned_config_text = planned_config_text;
     let backup_scrub_pending = match &backup_extensions {
         Some(recorded) => !recorded.is_empty(),
         // The legacy fallback derives the backup share from the
