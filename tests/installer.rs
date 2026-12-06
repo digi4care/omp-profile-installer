@@ -5308,6 +5308,125 @@ fn sibling_alias_merge_update_replaces_only_the_selected_package_skills_root() {
 }
 
 #[test]
+fn target_profile_merge_update_replaces_declared_skills_root_after_user_edit() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+
+    let user_root = temp.0.join("target-user-skills");
+    let package_root_v1 = temp.0.join("target-package-skills-v1");
+    let package_root_v2 = temp.0.join("target-package-skills-v2");
+    for root in [&user_root, &package_root_v1, &package_root_v2] {
+        fs::create_dir_all(root).expect("failed to create skills root");
+    }
+    let user_root_path = resolve_test_path(&user_root);
+    let package_root_v1_path = resolve_test_path(&package_root_v1);
+    let package_root_v2_path = resolve_test_path(&package_root_v2);
+
+    let target_profile = "digital-product-studio-plus";
+    let source = local_named_profile_source(
+        &temp,
+        "target-profile-root-update-source",
+        target_profile,
+        &format!("skills:\n  customDirectories:\n    - {package_root_v1_path}\n"),
+        &[],
+    );
+    let source_arg = source.to_str().expect("source path is not UTF-8");
+    let install_id = "target-profile-root-update";
+    fs::write(&active_config, "local: initial-user\n").expect("failed to seed user config");
+
+    let installed = run_cli(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            target_profile,
+            "--source",
+            source_arg,
+            "--install-id",
+            install_id,
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+        ],
+    );
+    assert_success(&installed);
+    let after_install =
+        fs::read_to_string(&active_config).expect("install removed the active config");
+    assert_eq!(
+        after_install.matches(package_root_v1_path.as_str()).count(),
+        1,
+        "install did not register the initial package root exactly once:\n{after_install}"
+    );
+
+    fs::write(
+        &active_config,
+        format!(
+            "local: user-edited\nskills:\n  customDirectories:\n    - {package_root_v1_path}\n    - {user_root_path}\n"
+        ),
+    )
+    .expect("failed to simulate target user skills edit");
+    fs::write(
+        source
+            .join("profiles")
+            .join(target_profile)
+            .join("agent/config.yml"),
+        format!("skills:\n  customDirectories:\n    - {package_root_v2_path}\n"),
+    )
+    .expect("failed to update the package-declared skills root");
+
+    let updated = run_cli_without_agent_dir(
+        &temp,
+        &[
+            "update",
+            "--install-id",
+            install_id,
+            "--config-merge",
+            "--config-precedence",
+            "profile",
+        ],
+    );
+    assert_success(&updated);
+    let after_update =
+        fs::read_to_string(&active_config).expect("update removed the active config");
+    assert_eq!(
+        after_update.matches(user_root_path.as_str()).count(),
+        1,
+        "update lost or duplicated the target user's skills root:\n{after_update}"
+    );
+    assert_eq!(
+        after_update.matches(package_root_v2_path.as_str()).count(),
+        1,
+        "update did not register the new package root exactly once:\n{after_update}"
+    );
+    assert!(
+        !after_update.contains(package_root_v1_path.as_str()),
+        "update retained the stale package root:\n{after_update}"
+    );
+    assert!(
+        after_update.contains("local: user-edited"),
+        "update discarded the target user's unrelated config edit:\n{after_update}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&active_config).expect("remove deleted the target config");
+    assert_eq!(
+        after_remove.matches(user_root_path.as_str()).count(),
+        1,
+        "remove lost or duplicated the target user's only skills root:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(package_root_v1_path.as_str())
+            && !after_remove.contains(package_root_v2_path.as_str()),
+        "remove left a package-owned skills root in the target config:\n{after_remove}"
+    );
+}
+
+#[test]
 fn sibling_alias_merge_update_dropped_package_skills_leaf_preserves_sibling_root() {
     let temp = TestDir::new();
     let agent_dir = temp.0.join("agent");
@@ -12957,6 +13076,108 @@ fn config_yaml_merge_update_after_default_update_preserves_profile_value_through
             "merge update did not preserve or add {expected:?} after safe-default update:\n{merged}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_profile_config_adoption_after_plain_install_preserves_target_skills_root_on_remove() {
+    let temp = TestDir::new();
+    let home = temp.0.join("home");
+    let omp_home = home.join(".omp");
+    let agent_dir = omp_home.join("agent");
+    let config = agent_dir.join("config.yml");
+    let selected_agent = omp_home.join("profiles").join(PROFILE).join("agent");
+    let linked_target = selected_agent.join("config.yml");
+    fs::create_dir_all(&agent_dir).expect("failed to create main agent directory");
+    fs::create_dir_all(&selected_agent).expect("failed to create selected profile directory");
+
+    let user_root = temp.0.join("linked-profile-user-skills");
+    let package_root = temp.0.join("linked-profile-package-skills");
+    for root in [&user_root, &package_root] {
+        fs::create_dir_all(root).expect("failed to create skills root");
+    }
+    let user_root_path = resolve_test_path(&user_root);
+    let package_root_path = resolve_test_path(&package_root);
+    fs::write(
+        &config,
+        format!(
+            "local: original-main-config\nskills:\n  customDirectories:\n    - {package_root_path}\n"
+        ),
+    )
+    .expect("failed to seed the original plain config with the package root");
+
+    let source = local_profile_source(
+        &temp,
+        &format!("skills:\n  customDirectories:\n    - {package_root_path}\n"),
+        &[],
+    );
+    let install_id = "linked-profile-config-adoption";
+    let installed = install_from_source(
+        &temp,
+        &agent_dir,
+        &source,
+        &["--install-id", install_id, "--config-merge"],
+    );
+    assert_success(&installed);
+    let after_plain_install =
+        fs::read_to_string(&config).expect("plain-config install removed active config");
+    assert_eq!(
+        after_plain_install.matches(package_root_path.as_str()).count(),
+        1,
+        "plain-config install lost or duplicated the preexisting package root:\n{after_plain_install}"
+    );
+    let initial_ownership: serde_json::Value = serde_json::from_slice(
+        &fs::read(manifest_path(&temp, &agent_dir)).expect("ownership manifest is missing"),
+    )
+    .expect("ownership manifest is invalid JSON");
+    for section in ["prior", "installed"] {
+        assert_eq!(
+            initial_ownership["config"][section]
+                ["[\"skills\", \"customDirectories\"]"]["value"],
+            serde_json::json!([package_root_path.clone()]),
+            "plain-config manifest did not record the same package root as {section}:\n{initial_ownership}"
+        );
+    }
+
+    fs::rename(&config, &linked_target).expect("failed to move config into selected profile");
+    symlink(&linked_target, &config).expect("failed to link main config to selected profile");
+    fs::write(
+        &linked_target,
+        format!(
+            "local: target-user-edit\nskills:\n  customDirectories:\n    - {user_root_path}\n"
+        ),
+    )
+    .expect("failed to seed the edited linked profile config");
+
+    let adopted =
+        install_from_source(&temp, &agent_dir, &source, &["--install-id", install_id, "--config-merge"]);
+    assert_success(&adopted);
+    let after_adoption =
+        fs::read_to_string(&linked_target).expect("install lost linked profile config");
+    assert_eq!(
+        after_adoption.matches(user_root_path.as_str()).count(),
+        1,
+        "install lost or duplicated the linked target user's skills root:\n{after_adoption}"
+    );
+    assert_eq!(
+        after_adoption.matches(package_root_path.as_str()).count(),
+        1,
+        "install did not append the package root exactly once to the linked target:\n{after_adoption}"
+    );
+
+    let removed = run_cli_without_agent_dir(&temp, &["remove", "--install-id", install_id]);
+    assert_success(&removed);
+    let after_remove =
+        fs::read_to_string(&linked_target).expect("remove deleted linked profile config");
+    assert_eq!(
+        after_remove.matches(user_root_path.as_str()).count(),
+        1,
+        "remove lost or duplicated the linked target user's skills root:\n{after_remove}"
+    );
+    assert!(
+        !after_remove.contains(package_root_path.as_str()),
+        "remove left the appended package root in the linked target:\n{after_remove}"
+    );
 }
 
 #[test]

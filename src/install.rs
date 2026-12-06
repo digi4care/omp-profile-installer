@@ -2280,7 +2280,56 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     && let (Value::Seq(live_items), Some(Value::Seq(package_items))) =
                         (live, value::resolve_path(&package_model, parts))
                 {
+                    // Entry-by-entry package ownership reconciliation:
+                    // the live entries are user content and stay in
+                    // order, while stale package roots the previous
+                    // install still owns are withdrawn before the newly
+                    // declared roots land. Only occurrences beyond the
+                    // user's recorded prior are installer-owned, so a
+                    // user duplicate of a stale package root survives;
+                    // CLI- and sibling-owned roots are outside the
+                    // package share and stay too.
+                    // `Value` implements `PartialEq` but not `Ord`, so
+                    // the occurrence counts live in a small list keyed
+                    // by `Value` equality instead of a `BTreeMap`.
+                    let mut prior_package_occurrences: Vec<(&Value, usize)> = Vec::new();
+                    if let Some(Value::Seq(prior_items)) =
+                        prior_values.get(parts).and_then(|prior| prior.as_ref())
+                    {
+                        for item in prior_items {
+                            match prior_package_occurrences
+                                .iter_mut()
+                                .find(|(counted, _)| *counted == item)
+                            {
+                                Some((_, count)) => *count += 1,
+                                None => prior_package_occurrences.push((item, 1)),
+                            }
+                        }
+                    }
+                    let mut stale_owned: Vec<&Value> = Vec::new();
+                    for old_item in match &old {
+                        Value::Seq(items) => items.iter().collect(),
+                        _ => Vec::new(),
+                    } {
+                        if let Some((_, count)) = prior_package_occurrences
+                            .iter_mut()
+                            .find(|(counted, _)| *counted == old_item)
+                            && *count > 0
+                        {
+                            *count -= 1;
+                        } else {
+                            stale_owned.push(old_item);
+                        }
+                    }
                     let mut reconciled = live_items.clone();
+                    for stale in stale_owned {
+                        if package_items.contains(stale) {
+                            continue;
+                        }
+                        if let Some(position) = reconciled.iter().position(|live| live == stale) {
+                            reconciled.remove(position);
+                        }
+                    }
                     for entry in package_items {
                         if !reconciled.contains(entry) {
                             reconciled.push(entry.clone());
@@ -2948,6 +2997,15 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                     // share entry by entry, so the package's roots do
                     // not survive the removal beside the user's.
                     if *parts == skills_leaf && !installed_values.contains_key(parts) {
+                        // A profile-preserved leaf is adopted from the
+                        // target profile, so the recorded plain-config
+                        // prior does not describe it: retaining that
+                        // stale prior would let remove restore package
+                        // roots recorded by the earlier plain install
+                        // into the profile config. The tracked
+                        // installed share above is the whole ownership
+                        // record; withdrawal happens entry by entry.
+                        prior_values.remove(parts);
                         installed_values.insert(
                             parts.clone(),
                             value::resolve_path(&package_model, parts).cloned(),
