@@ -2317,7 +2317,27 @@ pub fn run(opts: &InstallOptions, out: &mut Vec<String>) -> Result<i32, CliError
                         continue;
                     };
                     if Some(live) != value::resolve_path(&package_model, parts) {
-                        preserved_values.push((parts.clone(), live.clone()));
+                        // A divergent skills root list keeps the
+                        // profile's entries in order but still adopts
+                        // the package's newly declared roots, appended
+                        // after them — the same entry-by-entry
+                        // reconciliation an update applies — so the
+                        // precedence preserve does not silently drop
+                        // every package root.
+                        if *parts == skills_leaf
+                            && let (Value::Seq(live_items), Some(Value::Seq(package_items))) =
+                                (live, value::resolve_path(&package_model, parts))
+                        {
+                            let mut reconciled = live_items.clone();
+                            for entry in package_items {
+                                if !reconciled.contains(entry) {
+                                    reconciled.push(entry.clone());
+                                }
+                            }
+                            preserved_values.push((parts.clone(), Value::Seq(reconciled)));
+                        } else {
+                            preserved_values.push((parts.clone(), live.clone()));
+                        }
                         profile_preserved_leafs.insert(parts.clone());
                     }
                 }

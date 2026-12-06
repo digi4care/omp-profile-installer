@@ -4580,9 +4580,19 @@ fn extra_skills_dirs_compose_with_package_config_in_each_mode() {
                 "merge mode dropped or duplicated the existing user skills root:\n{active}"
             );
             assert_eq!(
-                active.matches(cli_root_path.as_str()).count(),
+                active.matches(package_root_path).count(),
                 1,
-                "merge mode dropped or duplicated the CLI skills root:\n{active}"
+                "merge mode dropped or duplicated the package skills root:\n{active}"
+            );
+            let package_index = active
+                .find(package_root_path)
+                .expect("merge result dropped package customDirectories entry");
+            let cli_index = active
+                .find(cli_root_path.as_str())
+                .expect("merge result dropped CLI customDirectories entry");
+            assert!(
+                package_index < cli_index,
+                "merge did not place the CLI root after the package entry:\n{active}"
             );
             assert!(
                 active.contains("local: keep"),
@@ -4981,6 +4991,27 @@ fn sibling_alias_merge_preserves_duplicate_user_skills_root_occurrence() {
         ],
     );
     assert_success(&installed_a);
+    let alias_a_manifest = manifest_path(&temp, &agent_dir)
+        .parent()
+        .expect("agent state directory has no parent")
+        .join("manifests")
+        .join("duplicate-a.json");
+    let alias_a_ownership: serde_json::Value = serde_json::from_slice(
+        &fs::read(&alias_a_manifest).expect("alias A ownership manifest is missing"),
+    )
+    .expect("alias A ownership manifest is not valid JSON");
+    let prior_roots = alias_a_ownership["config"]["prior"]
+        ["[\"skills\", \"customDirectories\"]"]["value"]
+        .as_array()
+        .expect("alias A did not record its prior customDirectories value");
+    assert_eq!(
+        prior_roots
+            .iter()
+            .filter(|root| root.as_str() == Some(sibling_root_path.as_str()))
+            .count(),
+        1,
+        "alias A did not record the user-owned duplicate separately from sibling ownership:\n{alias_a_ownership}"
+    );
     let config_after_a = fs::read_to_string(&active_config).expect("alias A removed active config");
     assert_eq!(
         config_after_a.matches(sibling_root_path.as_str()).count(),
@@ -5022,6 +5053,98 @@ fn sibling_alias_merge_preserves_duplicate_user_skills_root_occurrence() {
     assert!(
         !config_after_remove_a.contains(package_root_path.as_str()),
         "removing alias A retained its package-owned skills root:\n{config_after_remove_a}"
+    );
+}
+
+#[test]
+fn remove_preserves_sibling_skills_root_when_prior_custom_directories_was_null() {
+    let temp = TestDir::new();
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).expect("failed to create isolated agent directory");
+    let active_config = agent_dir.join("config.yml");
+    fs::write(
+        &active_config,
+        "local: keep\nskills:\n  customDirectories: null\n",
+    )
+    .expect("failed to seed null customDirectories config");
+
+    let package_root = temp.0.join("package-skills");
+    let sibling_root = temp.0.join("sibling-skills");
+    fs::create_dir_all(&package_root).expect("failed to create package skills root");
+    fs::create_dir_all(&sibling_root).expect("failed to create sibling skills root");
+    let package_root_path = resolve_test_path(&package_root);
+    let sibling_root_path = resolve_test_path(&sibling_root);
+    let sibling_root_arg = sibling_root.to_str().expect("skills path is not UTF-8");
+    let package_root_arg = package_root.to_str().expect("skills path is not UTF-8");
+    let source_a = local_profile_source(
+        &temp,
+        "local: package-a\nskills:\n  customDirectories: null\n",
+        &[],
+    );
+    let installed_a = install_from_source(
+        &temp,
+        &agent_dir,
+        &source_a,
+        &[
+            "--install-id",
+            "null-prior-a",
+            "--config-merge",
+            "--extra-skills-dir",
+            package_root_arg,
+        ],
+    );
+    assert_success(&installed_a);
+
+    let source_b = local_named_profile_source(
+        &temp,
+        "null-prior-source-b",
+        "digital-product-studio-plus",
+        "sibling_b: true\n",
+        &[],
+    );
+    let source_b_arg = source_b.to_str().expect("source path is not UTF-8");
+    let installed_b = run_cli(
+        &temp,
+        &agent_dir,
+        &[
+            "install",
+            "--profile",
+            "digital-product-studio-plus",
+            "--source",
+            source_b_arg,
+            "--install-id",
+            "null-prior-b",
+            "--config-merge",
+            "--extra-skills-dir",
+            sibling_root_arg,
+        ],
+    );
+    assert_success(&installed_b);
+    let after_b =
+        fs::read_to_string(&active_config).expect("sibling B removed the active config");
+    assert_eq!(
+        after_b.matches(package_root_path.as_str()).count(),
+        1,
+        "sibling install dropped alias A's package root:\n{after_b}"
+    );
+    assert_eq!(
+        after_b.matches(sibling_root_path.as_str()).count(),
+        1,
+        "sibling B did not register its root exactly once:\n{after_b}"
+    );
+
+    let removed_a = run_cli_without_agent_dir(&temp, &["remove", "--install-id", "null-prior-a"]);
+    assert_success(&removed_a);
+    let after_remove_a =
+        fs::read_to_string(&active_config).expect("removing alias A deleted active config");
+    assert_eq!(
+        after_remove_a.matches(sibling_root_path.as_str()).count(),
+        1,
+        "removing alias A dropped sibling B's live skills root when prior customDirectories was null:\n{after_remove_a}"
+    );
+    assert!(
+        !after_remove_a.contains(package_root_path.as_str()),
+        "removing alias A retained its package-owned skills root:\n{after_remove_a}"
     );
 }
 

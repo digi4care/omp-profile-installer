@@ -774,6 +774,22 @@ pub fn run(opts: &RemoveOptions, out: &mut Vec<String>) -> Result<i32, CliError>
                                 restored = Value::Seq(merged);
                             } else if let Value::Seq(items) = &mut restored {
                                 items.extend(sibling_carried);
+                            } else if let Some(live_items) = live_skill_items {
+                                // The recorded prior is a concrete scalar
+                                // (an explicit `null` root): restoring it
+                                // verbatim would drop the sibling-owned
+                                // roots still live in the leaf, so those
+                                // roots become the restored sequence. With
+                                // no sibling roots live the scalar prior
+                                // restores unchanged.
+                                let carried: Vec<Value> = live_items
+                                    .iter()
+                                    .filter(|item| matches!(item, Value::Str(text) if sibling_skill_dirs.contains_key(text)))
+                                    .cloned()
+                                    .collect();
+                                if !carried.is_empty() {
+                                    restored = Value::Seq(carried);
+                                }
                             }
                             restored_keys.push((parts.clone(), restored));
                         }
