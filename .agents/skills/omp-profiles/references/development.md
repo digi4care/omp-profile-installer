@@ -8,6 +8,18 @@ Engage this route when work concerns what a profile *does*: researching OMP capa
 
 Package and repository structure for a new package — skeleton, manifest, README, schema aid, repository metadata — belongs to the scaffolding route (`scaffolding.md`). A new profile uses both routes: `scaffolding.md` for the package skeleton, this route for researching and designing what it does. The canonical versioning policy and dry-run validation procedure also live in `scaffolding.md`; this route applies them by reference rather than restating them.
 
+## Designing behavior use-case first
+
+Design what a profile *does* from modeled use cases, evaluated against the profile runtime (`~/.omp/profiles/<profile>/`, `shared-rules.md`) — not from mechanisms. TTSR is an available profile-runtime mechanism: compare it for modeled use cases broadly and choose and configure it when it fits the desired behavior — never enable a generic or default TTSR pattern without a use case behind it.
+
+1. **Model the scenarios** against the profile runtime: actor, trigger, task, context.
+2. **State the desired observable outcome per scenario** — what the user concretely sees or can do differently. Mechanisms are out of scope here.
+3. **Name constraints and failure patterns** — what the profile must never do, and which failures or risks the behavior must prevent or surface.
+4. **Compare and select mechanisms.** For each scenario, compare candidate mechanisms — TTSR among them — and prefer the narrowest one adequate for the desired behavior. Configure TTSR against the profile runtime only where it fits; for exact TTSR settings and semantics, inspect version-matched sources at the target OMP version (docs → source → tests below) before authoring config — availability is settled, precise behavior is a separate question.
+5. **Define acceptance per scenario** — one checkable statement each, validated against the profile runtime after implementation.
+
+Two validation levels stay distinct: the dry run in `scaffolding.md` performs package/install-plan validation (payload, declarations) — it checks nothing about runtime behavior; per-scenario runtime claims require their own evidence from the profile runtime. The public description of the intended user lives in the README guidance (`scaffolding.md`) — model scenarios against that audience, do not restate copy guidance here.
+
 ## OMP capability research method
 
 When authoring depends on OMP behavior (config keys, extension loading, skills, agents, hooks, limits), research it in this order and cite what you used:

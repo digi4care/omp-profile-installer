@@ -29,6 +29,10 @@ A package has distinct layers with different rules. Confusing them is the most c
 | Installed payload | `agent/` only | The only content the installer copies. No symlinks, no unsafe relative paths, no `..` traversal. |
 | Human docs | root `README.md`, root `docs/` | Not payload. README follows the template; design records live in root `docs/`, not in the installer's shared `docs/`. |
 | Changelog | root `CHANGELOG.md` | Exactly one, beside `config.yml`, outside `agent/`. |
+| Profile runtime | `~/.omp/profiles/<profile>/` on the user's machine | The live, profile-scoped OMP environment a package installs into — roughly a dedicated OMP installation. Not part of the package. |
+| Installer CLI | `omp-profile` | Manages, discovers, and installs packages. It is not the profile runtime. |
+
+TTSR is available in the profile structure — a profile-runtime mechanism. For a concrete use case, discuss how it fits and inspect the exact settings/behavior as needed; do not cast its availability as uncertain.
 
 ## Standard delivery
 

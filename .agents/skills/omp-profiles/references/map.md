@@ -7,6 +7,7 @@ Route by what the work changes. The entries below are `references/*.md` files wi
 | Work | Load |
 |---|---|
 | New package / repository skeleton — layout, root `config.yml` manifest, README, schema aid, repository metadata, versioning/changelog setup, dry-run validation; improving profile-package or tooling-repository README/GitHub copy | `shared-rules.md` + `scaffolding.md` |
+| Choosing a profile mechanism for persona customization, system-prompt replacement/append/template, or worker (`RULES.md`) instructions | `shared-rules.md` + `development.md` + `persona-mechanisms.md` |
 | OMP capability research or profile behavior design/change — new or existing profile (`agent/config.yml` semantics, extensions, hooks, `agents/`/`skills/` payload) | `shared-rules.md` + `development.md`; add `omp-source-map.md` when concrete OMP source starting points are needed |
 | A new profile that needs both skeleton and behavior work | `shared-rules.md` + `scaffolding.md` + `development.md` |
 
