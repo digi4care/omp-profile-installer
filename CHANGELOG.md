@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Update the bundled `omp-profiles` authoring skill from `2.0.1` to `2.1.0`
+  under the package's SemVer rules: document use-case-first behavior design,
+  the profile-scoped authoring model, and TTSR guidance. Existing installs
+  update in place through the payload `VERSION` bump; content is
+  backward-compatible.
+- Add the lazy-loaded `references/persona-mechanisms.md` use-case guide to
+  the `omp-profiles` authoring skill (still `2.1.0`, unreleased): it routes
+  persona customization, system-prompt replacement/append/template, and
+  worker (`RULES.md`) instruction choices to version-matched (`v19.4.8`)
+  OMP sources, and is wired into the skill's reference map and frontmatter
+  description.
+
 ## [0.7.0] - 2026-12-03
 
 ### Changed
