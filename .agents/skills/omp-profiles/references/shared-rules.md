@@ -1,6 +1,6 @@
 # Shared rules for OMP profile authoring
 
-These rules apply to every route (`scaffolding.md`, `development.md`) and are stated only here; the route files rely on them without repeating them.
+These rules apply to every route (`scaffolding.md`, `development.md`, `persona-mechanisms.md`, and `omp-runtime-flow.md`) and are stated only here; the route files rely on them without repeating them.
 
 ## Operating modes and side-effect limits
 

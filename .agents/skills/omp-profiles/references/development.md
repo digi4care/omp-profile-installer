@@ -20,11 +20,32 @@ Design what a profile *does* from modeled use cases, evaluated against the profi
 
 Two validation levels stay distinct: the dry run in `scaffolding.md` performs package/install-plan validation (payload, declarations) — it checks nothing about runtime behavior; per-scenario runtime claims require their own evidence from the profile runtime. The public description of the intended user lives in the README guidance (`scaffolding.md`) — model scenarios against that audience, do not restate copy guidance here.
 
+## Applying the runtime flow before writing content
+
+Every profile behavior proposal must record, before any content is written:
+
+- **Scenario and outcome:** the scenario/outcome being served (from the use-case
+  model above).
+- **Minimum sufficient mechanism:** the narrowest mechanism that achieves it,
+  selected from the effects taxonomy and distinctions in
+  `omp-runtime-flow.md` (prompt content vs capability/invocation vs on-demand
+  knowledge vs subagent dispatch vs runtime intervention). Prefer the narrowest
+  adequate mechanism; do not enable a generic/default pattern (e.g. TTSR)
+  without a scenario behind it.
+- **Target file, scope, and audience:** the exact payload file(s) touched, their
+  installed scope, and who consumes them (main agent vs task subagent).
+- **Alternatives considered:** at least one alternative and why it was rejected.
+
+No writing of profile content (payload files, `agent/config.yml`, extensions,
+hooks) may start until this choice is recorded. Exact capabilities are verified
+through the version-matched research method above; `omp-runtime-flow.md` is a
+v19.4.9 snapshot and is not a substitute for target-version verification.
+
 ## OMP capability research method
 
 When authoring depends on OMP behavior (config keys, extension loading, skills, agents, hooks, limits), research it in this order and cite what you used:
 
-1. **Pin the version.** Run `omp --version` and record it. Read version-matched sources — the tag or release matching that version — not `main`; note explicitly when only `main` was available. Do not assume the version observed today (19.4.0 at skill creation) is the target tomorrow.
+1. **Pin the version.** Run `omp --version` and record it. Read version-matched sources — the tag or release matching that version — not `main`; note explicitly when only `main` was available. Do not assume a version observed in an earlier run or recorded in this skill is the target; re-run `omp --version` and use the matching tag/release for every authoring pass.
 2. **Start at the developer map.** OMP's `packages/coding-agent/DEVELOPMENT.md` is the route map of the codebase; use it to find the owning module before reading code.
 3. **Docs, then source, then tests.** Check the version-matched user docs first, then the implementation, then the tests that pin the behavior. Prefer the strongest available evidence; tests and source outrank prose.
 4. **Separate fact from inference.** Report what a source states, cite the path/URL and version, and label anything inferred. Never author package content against an unverified capability claim.

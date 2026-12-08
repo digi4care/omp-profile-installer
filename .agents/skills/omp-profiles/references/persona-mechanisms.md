@@ -1,6 +1,6 @@
 # Reference: persona, system-prompt, and worker-instruction mechanisms
 
-A lazy-loaded, scenario-based decision aid for choosing how an OMP profile shapes the agent's persona, system prompt, and instructions for task subagents. Facts below are verified against tagged sources at `v19.4.8` of `can1357/oh-my-pi`; re-verify at the target version before authoring against them (`development.md` research method). This file is not a clone of the upstream docs — it selects what a profile author needs per use case and points at the exact-version sources.
+A lazy-loaded, scenario-based decision aid for choosing how an OMP profile shapes the agent's persona, system prompt, and instructions for task subagents. Persona-specific choice detail lives here; broader runtime mechanics (prompt assembly, discovery, TTSR, commands, extensions, task-agent inheritance) live in `omp-runtime-flow.md` and are not duplicated here. Facts below are verified against tagged sources at `v19.4.8` of `can1357/oh-my-pi`; re-verify at the target version before authoring against them (`development.md` research method). This file is not a clone of the upstream docs — it selects what a profile author needs per use case and points at the exact-version sources.
 
 ## Where profile files land
 
@@ -14,17 +14,26 @@ A named profile's user directory is `~/.omp/profiles/<name>/agent` (exact-versio
 | Append instructions while preserving the default prompt | Append system prompt | `agent/APPEND_SYSTEM.md` | Project-first, then user discovery (`main.ts:1535-1537`); rendered in the trailing project-context footer (`sdk.ts:4811`, `system-prompt.ts:1219`). Explicit CLI prompt flags outrank discovery (`main.ts:1521-1533`). |
 | Full default instruction-template replacement | `SYSTEM.md` | `agent/SYSTEM.md` | Replaces the default instruction template, so its embedded personality/tool/workflow/delegation/internal-URL/command-catalog prose is omitted — but generated skills/rules and the `project-prompt.md` footer remain, and provider tool schemas are separate and also remain. Project-then-user discovery. |
 | Dynamic template | `SYSTEM_TEMPLATE.md` | `agent/SYSTEM_TEMPLATE.md` | Replaces the instruction block; only data explicitly referenced by the template is rendered; append prompt stays separate in the footer. Within each scope, plain `SYSTEM` beats `SYSTEM_TEMPLATE` (`system-prompt.ts:286-306`). |
-| Shared rules for task subagents (workers) | `RULES.md` | `agent/RULES.md` | Task subagents **do** receive `RULES.md` (`context-files.md`); this is the mechanism for instructions that must reach workers. |
+| Shared rules for task subagents (workers) | `RULES.md` | `agent/RULES.md` | Task subagents receive `RULES.md` (`context-files.md`); it is one mechanism for worker-facing instructions, alongside inherited context and other applicable channels. |
 
-## Task-subagent inheritance
+## Task-subagent inheritance (persona-specific consequences)
 
-Task subagents get a deliberately reduced context. Verified at `v19.4.8`:
+Task subagents receive a deliberately reduced context; the full inheritance
+list and mechanism are in `omp-runtime-flow.md` §8 (Task agents). Persona-specific
+consequences for profile authors:
 
-- **Not inherited:** `AGENTS.md` (filtered, `system-prompt.ts:390-393`; `executor.ts:5846` sets `excludeAgentsMd: true`), `APPEND_SYSTEM.md` (`executor.ts:4849-4930` does not pass append prompt into task subagents), personality (`sdk.ts:4906` sets task subagent personality to `none`, which also skips any override lookup).
-- **Inherited:** `RULES.md` remains in task-subagent context.
-- Config `personality: none` likewise skips the override lookup and omits the personality block.
+- Task subagents inherit `CLAUDE.md` and `RULES.md`. `AGENTS.md` is filtered
+  by basename, but its `@` import text and `contextFiles.extra` can still flow
+  into their context; do not treat the file or related imported context as
+  wholly absent.
+- Persona text and the append prompt (`APPEND_SYSTEM.md`) do not reach task
+  subagents.
+- Config `personality: none` skips the override lookup and omits the personality
+  block.
 
-Design consequence: anything a profile needs its workers to follow must go in `RULES.md` (or a `RULES.md`-visible mechanism) — persona text, append prompt, and `AGENTS.md` never reach task subagents.
+Design consequence: put shared worker instructions in `RULES.md`, while
+accounting for inherited `CLAUDE.md` and other context that may flow through
+imports or `contextFiles.extra`.
 
 ## The `persona.md` caveat
 
