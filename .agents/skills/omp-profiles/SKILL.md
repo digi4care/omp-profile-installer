@@ -1,6 +1,6 @@
 ---
 name: omp-profiles
-description: Create and maintain OMP profile packages for the omp-profile installer, including profile README/GitHub copy; use also when improving this tooling repository's own README or GitHub Description. Use for work on a profile package's config.yml, agent/config.yml, extensions, hooks, versioning, or validation. Use when choosing profile mechanisms for persona customization, system-prompt replacement/append/template behavior, or worker (RULES.md) instructions.
+description: Create and maintain OMP profile packages for the omp-profile installer, including profile README/GitHub copy; use also when improving this tooling repository's own README or GitHub Description. Use for work on a profile package's config.yml, agent/config.yml, extensions, hooks, versioning, or validation. Use when choosing profile mechanisms or behavior across prompts, context/rules, skills, commands, task agents, extensions, and TTSR — including persona customization, system-prompt replacement/append/template behavior, and worker (RULES.md) instructions.
 ---
 
 # OMP profile authoring
